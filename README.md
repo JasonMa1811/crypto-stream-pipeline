@@ -42,7 +42,7 @@ flowchart LR
 | Transport | Bars and alerts are published as JSON to Pub/Sub, batched for up to 1 second | Pub/Sub |
 | Load | Pub/Sub **BigQuery subscriptions** write messages straight into partitioned tables, with no extra code; bad messages go to a dead-letter topic | Pub/Sub → BigQuery |
 | Transform | dbt dedupes (Pub/Sub delivers at least once), builds 1-minute candles incrementally, daily summaries in USD and MYR, alert outcomes, and pipeline-health stats | dbt |
-| Serve | Live prices refresh every 10 seconds; history, alerts and health tabs read the dbt marts | Streamlit |
+| Serve | Live prices refresh every 15 seconds (shared cache, auto-pause after 20 minutes); history, alerts and health tabs read the dbt marts | Streamlit |
 | Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions | Terraform, GitHub Actions |
 
 ## Run the demo (no keys needed)

@@ -43,10 +43,21 @@ def main() -> None:
     w = pipeline.windows.stats
     print(f"    {w.trades_in:,} trades -> {w.bars_out:,} one-second bars, {pipeline.alerts_out} spike alerts")
 
-    print("2/3 Loading sample Bank Negara USD/MYR rates ...")
+    print("2/3 Simulating cloud delivery and loading sample Bank Negara USD/MYR rates ...")
     import duckdb
 
     con = duckdb.connect(str(DB))
+    # In the cloud, Pub/Sub delivers at least once and each message takes a moment to land.
+    # Simulate both so dbt's dedupe and the health tab have something real to show.
+    con.execute("select setseed(0.42)")
+    con.execute(
+        "update crypto_raw.bars_1s set ingested_at = ingested_at + to_milliseconds(cast(random() * 1500 as bigint))"
+    )
+    con.execute(
+        """insert into crypto_raw.bars_1s
+           select * replace (ingested_at + interval 1 second as ingested_at)
+           from crypto_raw.bars_1s using sample 0.5 percent (bernoulli, 7)"""
+    )
     con.execute(
         "create or replace table crypto_raw.fx_usd_myr (rate_date date, myr_per_usd double, loaded_at timestamp)"
     )

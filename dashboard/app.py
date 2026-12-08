@@ -24,6 +24,9 @@ st.set_page_config(page_title="Live Crypto Stream", page_icon="📈", layout="wi
 COINS = {"BTCUSDT": "Bitcoin", "ETHUSDT": "Ethereum", "SOLUSDT": "Solana", "BNBUSDT": "BNB", "XRPUSDT": "XRP"}
 WINDOW = timedelta(minutes=15)
 DEMO_SPEED = 5  # demo plays the recording 5x faster than real time
+LIVE_REFRESH_S = 15
+# Auto-refresh pauses after this long so a forgotten browser tab can't run up BigQuery costs.
+AUTO_PAUSE_AFTER = timedelta(minutes=20)
 
 
 def read_secrets() -> dict:
@@ -54,12 +57,12 @@ def time_range():
     return backend.time_range()
 
 
-@st.cache_data(ttl=10, show_spinner=False)
+@st.cache_data(ttl=LIVE_REFRESH_S, show_spinner=False)
 def recent(start, end):
     return backend.recent_seconds(start, end)
 
 
-@st.cache_data(ttl=10, show_spinner=False)
+@st.cache_data(ttl=LIVE_REFRESH_S, show_spinner=False)
 def alerts(end):
     return backend.alerts(end)
 
@@ -92,7 +95,9 @@ def fx():
 def now_cursor() -> datetime:
     """'Now' for the charts: real time when live; a looping playhead over the recording in demo."""
     if live:
-        return datetime.now(UTC).replace(microsecond=0, tzinfo=None)  # naive UTC everywhere
+        # Rounded down to the refresh step so all viewers share one cached query.
+        t = int(time.time()) // LIVE_REFRESH_S * LIVE_REFRESH_S
+        return datetime.fromtimestamp(t, UTC).replace(tzinfo=None)  # naive UTC everywhere
     lo, hi = time_range()
     span = (hi - lo).total_seconds() - WINDOW.total_seconds()
     if span <= 0:
@@ -110,7 +115,7 @@ def price_fmt(x: float) -> str:
 # ---------- header ----------
 st.title("📈 Live crypto market stream")
 if live:
-    st.caption("LIVE · Binance trades → 1-second bars → Pub/Sub → BigQuery · refreshes every 10 seconds")
+    st.caption("LIVE · Binance trades → 1-second bars → Pub/Sub → BigQuery · refreshes every 15 seconds")
 else:
     st.caption(
         f"DEMO · replaying a real recording of Binance trades at {DEMO_SPEED}x speed through the same pipeline code. "
@@ -122,7 +127,16 @@ tab_live, tab_history, tab_alerts, tab_health = st.tabs(["Live", "Daily summary"
 with tab_live:
     symbol = st.radio("Coin", list(COINS), format_func=lambda s: COINS[s], horizontal=True)
 
-    @st.fragment(run_every=10 if live else 3)
+    if "session_start" not in st.session_state:
+        st.session_state.session_start = datetime.now(UTC)
+    paused = live and datetime.now(UTC) - st.session_state.session_start > AUTO_PAUSE_AFTER
+    if paused:
+        st.info("Auto-refresh paused after 20 minutes to save query costs.")
+        if st.button("Resume live updates"):
+            st.session_state.session_start = datetime.now(UTC)
+            st.rerun()
+
+    @st.fragment(run_every=None if paused else (LIVE_REFRESH_S if live else 3))
     def live_panel():
         end = now_cursor()
         df = recent(end - WINDOW, end)

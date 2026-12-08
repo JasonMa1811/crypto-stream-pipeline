@@ -11,14 +11,15 @@
 
 -- 1-minute candles built from 1-second bars.
 -- Each run re-processes the last 3 hours so late or re-delivered rows are picked up.
-with seconds as (
+with deduped as (
+    {{ dedup_bars(since=incremental_lower_bound('minute_start', 3)) }}
+),
+
+seconds as (
     select
         *,
         {{ dbt.date_trunc('minute', 'window_start') }} as minute_start
-    from {{ ref('stg_bars_1s') }}
-    {% if is_incremental() %}
-    where window_start >= {{ dbt.dateadd('hour', -3, '(select max(minute_start) from ' ~ this ~ ')') }}
-    {% endif %}
+    from deduped
 )
 
 select

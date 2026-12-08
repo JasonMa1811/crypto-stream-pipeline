@@ -11,7 +11,7 @@ after_15m as (
     inner join {{ ref('fct_bars_1m') }} as m
         on m.symbol = a.symbol
         and m.minute_start > a.alert_at
-        and m.minute_start <= {{ dbt.dateadd('minute', 15, 'a.alert_at') }}
+        and m.minute_start <= {{ ts_add('minute', 15, 'a.alert_at') }}
     group by a.alert_id
 )
 

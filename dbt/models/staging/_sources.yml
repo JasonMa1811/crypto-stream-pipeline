@@ -1,0 +1,22 @@
+version: 2
+
+sources:
+  - name: crypto_raw
+    description: Raw tables written by the stream (BigQuery subscription in prod, replay demo locally).
+    schema: crypto_raw
+    tables:
+      - name: bars_1s
+        description: One row per symbol per second that had trades. Pub/Sub delivers at least once, so duplicates are possible.
+        loaded_at_field: ingested_at
+        freshness:
+          warn_after: {count: 10, period: minute}
+          error_after: {count: 60, period: minute}
+        columns:
+          - name: symbol
+            tests: [not_null]
+          - name: window_start
+            tests: [not_null]
+      - name: alerts
+        description: Spike alerts raised by the stream reader in real time.
+      - name: fx_usd_myr
+        description: Daily USD/MYR rate from Bank Negara Malaysia, loaded by a daily batch job.

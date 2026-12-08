@@ -1,0 +1,5 @@
+[
+  {"name": "rate_date", "type": "DATE", "mode": "REQUIRED"},
+  {"name": "myr_per_usd", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "loaded_at", "type": "TIMESTAMP", "mode": "REQUIRED"}
+]

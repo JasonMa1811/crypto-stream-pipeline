@@ -1,0 +1,21 @@
+# Two targets that run the same models:
+#   demo: local DuckDB file filled by the replay demo (no keys needed, used in CI)
+#   prod: BigQuery, fed live by Pub/Sub
+crypto_stream:
+  target: "{{ env_var('DBT_TARGET', 'demo') }}"
+  outputs:
+    demo:
+      type: duckdb
+      path: "{{ env_var('DUCKDB_PATH', '../demo/crypto.duckdb') }}"
+      schema: crypto
+      threads: 4
+    prod:
+      type: bigquery
+      method: service-account
+      keyfile: "{{ env_var('GOOGLE_APPLICATION_CREDENTIALS', '') }}"
+      project: "{{ env_var('GCP_PROJECT', '') }}"
+      dataset: crypto
+      location: asia-southeast1
+      threads: 4
+      job_execution_timeout_seconds: 600
+      maximum_bytes_billed: 20000000000  # 20 GB safety cap per query

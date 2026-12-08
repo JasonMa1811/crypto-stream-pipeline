@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs on every boot of the Container-Optimized OS VM: pull the newest image and run it.
+set -euo pipefail
+export HOME=/home/chronos
+docker-credential-gcr configure-docker --registries=${ar_host}
+docker pull ${image}
+docker rm -f reader 2>/dev/null || true
+docker run -d --name reader --restart=always \
+  --log-driver=gcplogs \
+  -e SOURCE=${source_exchange} \
+  -e SINK=pubsub \
+  -e GCP_PROJECT=${project} \
+  -e SYMBOLS=${symbols} \
+  -e SPIKE_THRESHOLD_PCT=${spike_threshold_pct} \
+  ${image}

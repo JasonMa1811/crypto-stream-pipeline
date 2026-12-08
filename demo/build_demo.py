@@ -24,7 +24,7 @@ from cryptostream.config import Settings  # noqa: E402
 from cryptostream.pipeline import Pipeline  # noqa: E402
 from cryptostream.sinks import DuckDBSink  # noqa: E402
 
-DB = ROOT / "demo" / "crypto.duckdb"
+DB = ROOT / "demo" / "warehouse.duckdb"
 SAMPLE = ROOT / "data" / "sample" / "binance_aggtrades.jsonl.gz"
 FX = ROOT / "data" / "sample" / "fx_usd_myr.csv"
 

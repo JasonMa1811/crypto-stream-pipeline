@@ -6,9 +6,9 @@ crypto_stream:
   outputs:
     demo:
       type: duckdb
-      path: "{{ env_var('DUCKDB_PATH', '../demo/crypto.duckdb') }}"
+      path: "{{ env_var('DUCKDB_PATH', '../demo/warehouse.duckdb') }}"
       schema: crypto
-      threads: 4
+      threads: 1  # DuckDB has one writer; parallel dbt threads can crash it
     prod:
       type: bigquery
       method: service-account

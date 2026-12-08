@@ -22,7 +22,7 @@ class Settings:
     gcp_project: str = field(default_factory=lambda: _env("GCP_PROJECT", ""))
     bars_topic: str = field(default_factory=lambda: _env("BARS_TOPIC", "crypto-bars-1s"))
     alerts_topic: str = field(default_factory=lambda: _env("ALERTS_TOPIC", "crypto-alerts"))
-    duckdb_path: str = field(default_factory=lambda: _env("DUCKDB_PATH", "demo/crypto.duckdb"))
+    duckdb_path: str = field(default_factory=lambda: _env("DUCKDB_PATH", "demo/warehouse.duckdb"))
     replay_file: str = field(default_factory=lambda: _env("REPLAY_FILE", "data/sample/binance_aggtrades.jsonl.gz"))
     replay_speed: float = field(default_factory=lambda: float(_env("REPLAY_SPEED", "0")))
     window_ms: int = field(default_factory=lambda: int(_env("WINDOW_MS", "1000")))

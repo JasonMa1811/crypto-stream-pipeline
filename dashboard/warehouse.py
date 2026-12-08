@@ -8,7 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 ROOT = Path(__file__).resolve().parents[1]
-DEMO_DB = ROOT / "demo" / "crypto.duckdb"
+DEMO_DB = ROOT / "demo" / "warehouse.duckdb"
 
 
 def _naive_utc(df: pd.DataFrame) -> pd.DataFrame:

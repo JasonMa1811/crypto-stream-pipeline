@@ -10,12 +10,14 @@ import subprocess
 import sys
 import time
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
 
-from data import DEMO_DB, ROOT, BigQueryBackend, DuckDBBackend
+sys.path.insert(0, str(Path(__file__).parent))
+from warehouse import DEMO_DB, ROOT, BigQueryBackend, DuckDBBackend  # noqa: E402
 
 st.set_page_config(page_title="Live Crypto Stream", page_icon="📈", layout="wide")
 
@@ -24,11 +26,19 @@ WINDOW = timedelta(minutes=15)
 DEMO_SPEED = 5  # demo plays the recording 5x faster than real time
 
 
+def read_secrets() -> dict:
+    try:
+        return dict(st.secrets)
+    except FileNotFoundError:  # no secrets file: demo mode
+        return {}
+
+
 @st.cache_resource
 def get_backend():
-    if "gcp_project" in st.secrets:
-        info = dict(st.secrets["gcp_service_account"]) if "gcp_service_account" in st.secrets else None
-        return BigQueryBackend(st.secrets["gcp_project"], info)
+    secrets = read_secrets()
+    if secrets.get("gcp_project"):
+        info = dict(secrets["gcp_service_account"]) if "gcp_service_account" in secrets else None
+        return BigQueryBackend(secrets["gcp_project"], info)
     if not DEMO_DB.exists():
         with st.spinner("First run: building the demo database from the recorded sample (about a minute) ..."):
             subprocess.run([sys.executable, str(ROOT / "demo" / "build_demo.py")], check=True, cwd=ROOT)

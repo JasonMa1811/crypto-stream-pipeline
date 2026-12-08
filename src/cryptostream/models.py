@@ -43,6 +43,10 @@ class Bar:
         d["window_start"] = d.pop("window_start_ms") * 1000
         d["ingested_at"] = ingested_at_ms * 1000
         d.pop("window_ms")
+        # Sums of floats pick up long tails (0.30000000000000004); rounding keeps messages small.
+        for k in ("volume", "buy_volume"):
+            d[k] = round(d[k], 8)
+        d["quote_volume"] = round(d["quote_volume"], 4)
         return d
 
 

@@ -19,3 +19,6 @@ seeds:
   crypto_stream:
     +column_types:
       symbol: "{{ 'string' if target.type == 'bigquery' else 'varchar' }}"
+
+flags:
+  send_anonymous_usage_stats: false

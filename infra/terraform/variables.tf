@@ -33,7 +33,7 @@ variable "source_exchange" {
 
 variable "spike_threshold_pct" {
   type    = string
-  default = "0.5"
+  default = "0.3"
 }
 
 variable "raw_retention_days" {

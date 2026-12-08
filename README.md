@@ -80,7 +80,7 @@ PYTHONPATH=src python -m cryptostream --source binance --sink stdout
 
 ## Data quality
 
-- **37 dbt tests**: uniqueness of each grain, OHLC sanity (`high` is the top, `low` the bottom), value ranges,
+- **28 dbt tests**: uniqueness of each grain, OHLC sanity (`high` is the top, `low` the bottom), value ranges,
   accepted values, relationships to `dim_symbol`, and FX rate bounds.
 - **Source freshness**: the hourly dbt job fails if no new bar has arrived in 60 minutes.
 - **Stalled-stream alert**: a Cloud Monitoring policy fires if Pub/Sub gets no messages for 10 minutes.

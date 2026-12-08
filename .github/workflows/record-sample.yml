@@ -6,8 +6,6 @@ on:
       minutes:
         description: Minutes to record
         default: "30"
-  push:
-    paths: [".github/workflows/record-sample.yml"]
 
 permissions:
   contents: write

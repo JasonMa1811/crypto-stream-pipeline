@@ -30,9 +30,13 @@ AUTO_PAUSE_AFTER = timedelta(minutes=20)
 
 
 def read_secrets() -> dict:
+    """Streamlit secrets if a secrets.toml exists (checked first, so demo mode shows no warning)."""
+    candidates = [Path.home() / ".streamlit" / "secrets.toml", Path.cwd() / ".streamlit" / "secrets.toml"]
+    if not any(p.exists() for p in candidates):
+        return {}
     try:
         return dict(st.secrets)
-    except FileNotFoundError:  # no secrets file: demo mode
+    except FileNotFoundError:
         return {}
 
 
@@ -173,7 +177,14 @@ with tab_live:
                     y=a.price,
                     mode="markers",
                     name="Spike alert",
-                    marker={"size": 12, "symbol": "triangle-up", "color": "#d62728"},
+                    marker={
+                        "size": 13,
+                        "symbol": ["triangle-up" if x == "up" else "triangle-down" for x in a.direction],
+                        "color": ["#2ca02c" if x == "up" else "#d62728" for x in a.direction],
+                    },
+                    hovertext=[
+                        f"Spike {x} {p:+.2f}% in 60s" for x, p in zip(a["direction"], a["pct_change"], strict=True)
+                    ],
                 )
             )
         fig.update_layout(

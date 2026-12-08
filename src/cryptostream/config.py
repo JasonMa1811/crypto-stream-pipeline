@@ -27,7 +27,7 @@ class Settings:
     replay_speed: float = field(default_factory=lambda: float(_env("REPLAY_SPEED", "0")))
     window_ms: int = field(default_factory=lambda: int(_env("WINDOW_MS", "1000")))
     allowed_lateness_ms: int = field(default_factory=lambda: int(_env("ALLOWED_LATENESS_MS", "2000")))
-    spike_threshold_pct: float = field(default_factory=lambda: float(_env("SPIKE_THRESHOLD_PCT", "0.5")))
+    spike_threshold_pct: float = field(default_factory=lambda: float(_env("SPIKE_THRESHOLD_PCT", "0.3")))
     spike_lookback_s: int = field(default_factory=lambda: int(_env("SPIKE_LOOKBACK_S", "60")))
     spike_cooldown_s: int = field(default_factory=lambda: int(_env("SPIKE_COOLDOWN_S", "300")))
     stale_after_s: int = field(default_factory=lambda: int(_env("STALE_AFTER_S", "60")))

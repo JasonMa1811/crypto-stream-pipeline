@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "7 * * * *"
   workflow_dispatch:
+    inputs:
+      full_refresh:
+        description: Rebuild incremental models from scratch
+        type: boolean
+        default: false
 
 concurrency: dbt
 
@@ -46,4 +51,4 @@ jobs:
         run: dbt source freshness --project-dir dbt --profiles-dir dbt
       - name: Build and test models
         if: env.HAS_KEY == 'true' && always()
-        run: dbt build --project-dir dbt --profiles-dir dbt --exclude source:*
+        run: dbt build --project-dir dbt --profiles-dir dbt --exclude source:* ${{ inputs.full_refresh && '--full-refresh' || '' }}

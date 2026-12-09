@@ -26,6 +26,15 @@ daily as (
     group by source, symbol, trade_date_myt
 ),
 
+-- Minutes the stream was running that day (first to last bar of any coin).
+stream_time as (
+    select
+        trade_date_myt,
+        {{ seconds_between('min(minute_start)', 'max(minute_start)') }} / 60 + 1 as stream_minutes
+    from minutes
+    group by trade_date_myt
+),
+
 alerts as (
     select symbol, {{ myt_date('alert_at') }} as trade_date_myt, count(*) as spike_alerts
     from {{ ref('stg_alerts') }}
@@ -57,13 +66,15 @@ select
     d.volume_usd,
     d.trade_count,
     d.minutes_with_data,
-    d.minutes_with_data / 1440.0 * 100 as coverage_pct,
+    d.minutes_with_data / t.stream_minutes * 100 as coverage_pct,
+    t.stream_minutes / 1440.0 * 100 as stream_uptime_pct,
     d.volatility_pct,
     coalesce(a.spike_alerts, 0) as spike_alerts,
     fx.myr_per_usd,
     d.close_usd * fx.myr_per_usd as close_myr,
     d.volume_usd * fx.myr_per_usd as volume_myr
 from daily as d
+inner join stream_time as t on d.trade_date_myt = t.trade_date_myt
 left join {{ ref('dim_symbol') }} as s on d.symbol = s.symbol
 left join alerts as a on d.symbol = a.symbol and d.trade_date_myt = a.trade_date_myt
 left join fx on d.symbol = fx.symbol and d.trade_date_myt = fx.trade_date_myt and fx.rn = 1

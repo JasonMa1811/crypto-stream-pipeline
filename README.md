@@ -11,7 +11,7 @@ It runs on GCP for about **US$0–3 a month** (see [Cost](#cost)), and anyone ca
 
 ![Dashboard](docs/dashboard.png)
 
-Browse history like a trading chart: range buttons from 15 minutes to all time, scroll to zoom, drag to pan.
+Browse history like a trading app: drag left to go back in time and scroll to zoom out. Bars grow by themselves from 1 second to minutes, hours, days and weeks, and only the visible window is queried.
 
 ![Price history](docs/history.png)
 
@@ -46,7 +46,7 @@ flowchart LR
 | Transport | Bars and alerts are published as JSON to Pub/Sub, batched for up to 1 second | Pub/Sub |
 | Load | Pub/Sub **BigQuery subscriptions** write messages straight into partitioned tables, with no extra code; bad messages go to a dead-letter topic | Pub/Sub → BigQuery |
 | Transform | dbt dedupes (Pub/Sub delivers at least once), builds 1-minute candles incrementally, daily summaries in USD and MYR, alert outcomes, and pipeline-health stats | dbt |
-| History | Range buttons pick a sensible bar size: 1–5 s bars from the raw stream for 15m/1H, 1-minute candles up to 5 days, hourly up to a month, daily beyond. Older history is backfilled from Binance's public candle API | Streamlit, Plotly, dbt |
+| History | A scrollable chart (TradingView Lightweight Charts in a small Streamlit component). When you drag or zoom, it asks Python for that time window; Python picks the bar size that keeps under 900 bars on screen and reads it from the cheapest table: raw 1-second bars for seconds, dbt candle tables for minutes, hours and days. Range buttons are shortcuts. Older history is backfilled from Binance's public candle API | Streamlit, Lightweight Charts, dbt |
 | Serve | Live prices refresh every 15 seconds (shared cache, auto-pause after 20 minutes); history, alerts and health tabs read the dbt marts | Streamlit |
 | Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions | Terraform, GitHub Actions |
 

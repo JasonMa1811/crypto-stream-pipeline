@@ -1,0 +1,156 @@
+<!doctype html>
+<!--
+  Scrollable price chart for Streamlit, built on TradingView Lightweight Charts (Apache 2.0, vendored here).
+
+  How it talks to Python (the Streamlit custom-component protocol, plain postMessage, no build step):
+    Python -> chart : "streamlit:render" with args {data, bar, view, view_nonce, has_older, ...}
+    chart -> Python : "streamlit:setComponentValue" with {from, to, nonce, seq} when the user has
+                      scrolled to a place that needs other data (older bars, or a different bar size).
+  Python then queries BigQuery for that window and sends new data; the chart keeps the user's view.
+-->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  html, body { margin: 0; padding: 0; font-family: "Source Sans Pro", sans-serif; background: transparent; }
+  #chart { width: 100%; position: relative; }
+  #loading { position: absolute; top: 6px; left: 10px; font-size: 12px; color: #888; z-index: 5; display: none; }
+</style>
+</head>
+<body>
+<div id="chart"><div id="loading">loading…</div></div>
+<script src="lightweight-charts.standalone.production.js"></script>
+<script>
+(function () {
+  const send = (type, extra) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, extra), "*");
+  const el = document.getElementById("chart");
+  const loading = document.getElementById("loading");
+
+  let chart = null, line = null, candles = null, volume = null;
+  let times = [];          // bar start times (UTC seconds) of the data on screen
+  let args = {};           // last args from Python
+  let lastNonce = null, seq = 0, lastSent = "";
+  let programmatic = 0;    // >0 while we move the view ourselves, so we don't report it back
+  let debounce = null;
+  let userActive = false;  // only react to moves the user made (not resizes or our own view changes)
+  ["wheel", "mousedown", "touchstart"].forEach((ev) => el.addEventListener(ev, () => { userActive = true; }, { passive: true }));
+
+  function build(height) {
+    el.style.height = height + "px";
+    chart = LightweightCharts.createChart(el, {
+      height,
+      autoSize: true,
+      layout: { background: { color: "transparent" }, textColor: "#555", fontSize: 12 },
+      grid: { vertLines: { color: "#f0f0f0" }, horzLines: { color: "#f0f0f0" } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.25 } },
+      timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 3,
+                   shiftVisibleRangeOnNewBar: false },
+      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      localization: { priceFormatter: (p) => p >= 1 ? p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : p.toFixed(4) },
+    });
+    line = chart.addLineSeries({ color: "#1f77b4", lineWidth: 1.5, priceLineVisible: true, lastValueVisible: true });
+    candles = chart.addCandlestickSeries({ upColor: "#26a69a", downColor: "#ef5350", wickUpColor: "#26a69a",
+                                          wickDownColor: "#ef5350", borderVisible: false });
+    volume = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false,
+                                        priceLineVisible: false });
+    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    chart.timeScale().subscribeVisibleLogicalRangeChange(onUserMove);
+    send("streamlit:setFrameHeight", { height });
+  }
+
+  // ---- time <-> bar index (bars are evenly spaced by index; beyond the data we extrapolate by bar size) ----
+  function timeAt(i) {
+    const n = times.length, b = args.bar;
+    if (!n) return null;
+    if (i < 0) return times[0] + i * b;
+    if (i > n - 1) return times[n - 1] + (i - (n - 1)) * b;
+    return times[Math.floor(i)];
+  }
+  function indexAt(t) {
+    const n = times.length, b = args.bar;
+    if (t < times[0]) return (t - times[0]) / b;
+    if (t > times[n - 1]) return n - 1 + (t - times[n - 1]) / b;
+    let lo = 0, hi = n - 1;               // binary search
+    while (lo < hi) { const m = (lo + hi + 1) >> 1; if (times[m] <= t) lo = m; else hi = m - 1; }
+    return lo;
+  }
+  function visibleTimes() {
+    const r = chart.timeScale().getVisibleLogicalRange();
+    if (!r || !times.length) return null;
+    return { from: timeAt(r.from), to: timeAt(r.to), logicalFrom: r.from };
+  }
+  function idealBar(span) {
+    for (const b of args.bar_sizes) if (span / b <= args.max_bars) return b;
+    return args.bar_sizes[args.bar_sizes.length - 1];
+  }
+  function setView(from, to) {
+    if (!times.length) return;
+    programmatic++;
+    chart.timeScale().setVisibleLogicalRange({ from: indexAt(from), to: indexAt(to) });
+    requestAnimationFrame(() => requestAnimationFrame(() => { programmatic--; }));
+  }
+
+  // ---- the user scrolled or zoomed: ask Python for other data if this view needs it ----
+  function onUserMove() {
+    if (programmatic || !userActive) return;
+    clearTimeout(debounce);
+    debounce = setTimeout(() => {
+      const v = visibleTimes();
+      if (!v) return;
+      const span = v.to - v.from;
+      const needOlder = args.has_older && v.from < args.loaded_from + span * 0.25;
+      const needNewer = !args.follow && v.to > args.loaded_to - span * 0.25 && args.loaded_to < args.now - args.bar;
+      const needBar = idealBar(span) !== args.bar;
+      if (!(needOlder || needNewer || needBar)) return;
+      const req = { from: Math.floor(v.from), to: Math.ceil(v.to), nonce: args.view_nonce };
+      const sig = JSON.stringify([req.from, req.to, args.bar, args.loaded_from]);
+      if (sig === lastSent) return;       // never ask twice for the same thing
+      lastSent = sig;
+      req.seq = ++seq;
+      loading.style.display = "block";
+      send("streamlit:setComponentValue", { value: req, dataType: "json" });
+    }, 350);
+  }
+
+  function render(a) {
+    const prev = args, prevTimes = times;
+    const before = chart ? visibleTimes() : null;
+    const wasAtEnd = before && prevTimes.length && before.to >= prevTimes[prevTimes.length - 1] - prev.bar;
+    args = a;
+    if (!chart) build(a.height || 460);
+    loading.style.display = "none";
+
+    const tz = a.tz_offset_s || 0;          // shift so the axis shows local time (MYT)
+    const rows = a.data;                    // [t, open, high, low, close, volume]
+    times = rows.map((r) => r[0]);
+    const useLine = a.bar < 60;
+    line.setData(useLine ? rows.map((r) => ({ time: r[0] + tz, value: r[4] })) : []);
+    candles.setData(useLine ? [] : rows.map((r) => ({ time: r[0] + tz, open: r[1], high: r[2], low: r[3], close: r[4] })));
+    volume.setData(rows.map((r) => ({ time: r[0] + tz, value: r[5], color: r[4] >= r[1] ? "#26a69a88" : "#ef535088" })));
+    const target = useLine ? line : candles;
+    (useLine ? candles : line).setMarkers([]);
+    const have = new Set(times);
+    target.setMarkers((a.markers || []).filter((m) => have.has(m.time)).map((m) => Object.assign({}, m, { time: m.time + tz })));
+
+    // ---- where should the view be? ----
+    // The internal index<->time maps use UTC; the series use shifted times, but the shift is the same for all.
+    if (a.view_nonce !== lastNonce) {                 // a range button was pressed: jump there
+      lastNonce = a.view_nonce; lastSent = "";
+      setView(a.view.from, a.view.to);
+    } else if (before && wasAtEnd && a.follow) {      // live and watching the newest bar: keep following
+      const width = before.to - before.from;
+      const end = times[times.length - 1];
+      setView(end - width, end + a.bar * 3);
+    } else if (before) {                              // new data arrived: keep exactly what the user was looking at
+      setView(before.from, before.to);
+    }
+  }
+
+  window.addEventListener("message", (e) => {
+    if (e.data && e.data.type === "streamlit:render") render(e.data.args);
+  });
+  send("streamlit:componentReady", { apiVersion: 1 });
+})();
+</script>
+</body>
+</html>

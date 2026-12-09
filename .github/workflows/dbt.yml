@@ -1,8 +1,8 @@
 name: dbt
-# Hourly: load today's Bank Negara FX rate, check the stream is fresh, then build and test all models.
+# MANUAL BACKUP ONLY. The hourly run happens on Google Cloud (Cloud Scheduler -> Cloud Run Job
+# crypto-dbt-hourly, see docs/scheduling.md), because GitHub's own timer never fired for this repo.
+# Use this to rebuild by hand, for example with full_refresh after changing an incremental model.
 on:
-  schedule:
-    - cron: "37 * * * *"  # hourly; off the top of the hour, when GitHub is busiest and may skip runs
   workflow_dispatch:
     inputs:
       full_refresh:
@@ -30,15 +30,8 @@ jobs:
       - run: pip install -r requirements-reader.txt google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
       - name: Sign in to GCP (keyless, see docs/keyless-login.md)
         uses: ./.github/actions/gcp-login
-      - name: Load USD/MYR from Bank Negara (once a day is enough)
-        if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '37 * * * *')
-        run: |
-          HOUR=$(date -u +%H)
-          if [ "$HOUR" = "10" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            PYTHONPATH=src python -m cryptostream.fx --days 10 --bigquery
-          else
-            echo "Not FX hour, skipping."
-          fi
+      - name: Load USD/MYR from Bank Negara
+        run: PYTHONPATH=src python -m cryptostream.fx --days 10 --bigquery
       - name: Source freshness (fails if the stream stopped)
         run: dbt source freshness --project-dir dbt --profiles-dir dbt
       - name: Build and test models

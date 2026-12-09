@@ -225,6 +225,16 @@ def _epoch(t) -> int:
     return int(pd.Timestamp(t).tz_localize("UTC").timestamp())
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def opening_price(symbol: str, rng: str, end: datetime) -> float | None:
+    """Price at the start of a range button's period, from the cheapest candle table that covers it."""
+    span = RANGES[rng]
+    start = end - span if span else EARLIEST
+    # Same bars as the chart shows for that range, so the % matches the chart's first candle.
+    d = load_bars(symbol, pick_bar((end - start).total_seconds()), start, end).dropna(subset=["open"])
+    return float(d.sort_values("t").open.iloc[0]) if not d.empty else None
+
+
 def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None:
     """A price chart you can scroll back in time. Zooming out switches to bigger bars automatically."""
     sk, rk = f"view_{key}", f"range_{key}"
@@ -374,6 +384,7 @@ with tab_live:
     @st.fragment(run_every=None if paused else (LIVE_REFRESH_S if live else 3))
     def live_panel():
         end = now_cursor()
+        rng = st.session_state.get("range_live") or "15m"  # the chart's range button below
         df = recent(end - WINDOW, end)
         myr = fx()
         if df.empty:
@@ -386,12 +397,17 @@ with tab_live:
             if d.empty:
                 col.metric(name, "–")
                 continue
-            last, first = d.close.iloc[-1], d.close.iloc[0]
+            last = d.close.iloc[-1]
+            if rng == "15m":
+                first = d.close.iloc[0]
+            else:  # follow the range button, e.g. "+1.2% (1D)"; rounded to 5 minutes so the cache is shared
+                first = opening_price(sym, rng, end.replace(minute=end.minute // 5 * 5, second=0))
+            change = f"{(last - first) / first * 100:+.2f}% ({rng})" if first else None
             col.metric(
                 name,
                 f"${price_fmt(last)}",
-                f"{(last - first) / first * 100:+.2f}% (15m)",
-                help=f"≈ RM {price_fmt(last * myr)}" if myr else None,
+                change,
+                help=f"Change since the start of the selected range ({rng}).",
             )
             if myr:
                 col.caption(f"RM {price_fmt(last * myr)}")
@@ -490,7 +506,7 @@ with tab_health:
         if live and age > timedelta(hours=2):
             st.warning(
                 f"These tables were last rebuilt at {when} MYT, {age.total_seconds() / 3600:.0f} hours ago. "
-                "The hourly dbt job may have stopped: check the dbt workflow in GitHub Actions."
+                "The hourly dbt job may have stopped: see docs/scheduling.md (When it breaks)."
             )
         else:
             st.caption(f"Last rebuilt by dbt at {when} MYT.")

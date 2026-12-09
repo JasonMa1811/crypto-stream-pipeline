@@ -169,12 +169,12 @@ resource "google_artifact_registry_repository" "images" {
   location      = local.ar_region
   repository_id = "crypto-stream"
   format        = "DOCKER"
-  # Keep storage inside the free 0.5 GB: only the newest 3 images are kept.
+  # Keep storage near the free 0.5 GB: only the newest 2 versions of each image are kept.
   cleanup_policies {
-    id     = "keep-latest-3"
+    id     = "keep-latest-2"
     action = "KEEP"
     most_recent_versions {
-      keep_count = 3
+      keep_count = 2
     }
   }
   cleanup_policies {

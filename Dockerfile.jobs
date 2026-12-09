@@ -1,0 +1,14 @@
+# Image for the scheduled Cloud Run Jobs: hourly dbt build and the daily candle backfill.
+# See docs/scheduling.md.
+FROM python:3.12-slim
+WORKDIR /app
+ENV PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1 PYTHONPATH=/app/src DBT_TARGET=prod
+COPY requirements-jobs.txt .
+RUN pip install -r requirements-jobs.txt
+COPY src/ src/
+COPY dbt/ dbt/
+COPY scripts/jobs/ scripts/jobs/
+RUN useradd --create-home jobs && chown -R jobs /app/dbt
+USER jobs
+ENTRYPOINT ["bash", "scripts/jobs/run.sh"]
+CMD ["hourly"]

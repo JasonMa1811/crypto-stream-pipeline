@@ -14,3 +14,8 @@ output "github_wif_provider" {
   description = "Goes in .github/actions/gcp-login/action.yml as workload_identity_provider"
   value       = google_iam_workload_identity_pool_provider.github.name
 }
+
+output "dbt_job" {
+  description = "Run it by hand: gcloud run jobs execute <name> --region <region> --wait"
+  value       = "${google_cloud_run_v2_job.dbt_hourly.name} (${local.jobs_region})"
+}

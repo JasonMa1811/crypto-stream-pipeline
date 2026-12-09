@@ -88,6 +88,11 @@ def health():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def last_refresh():
+    return backend.last_refresh()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def outcomes():
     return backend.spike_outcomes()
 
@@ -198,8 +203,8 @@ def load_bars(symbol: str, bar_s: int, start: datetime, end: datetime) -> pd.Dat
         return d
     hist = candles(table, symbol, bar_s, start, end)
     last = latest_bucket(table, symbol)
-    if end > datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=3) or not live:
-        tail_from = max(last, end - timedelta(hours=3)) if last else end - timedelta(hours=3)
+    if end > datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24) or not live:
+        tail_from = max(last, end - timedelta(hours=24)) if last else end - timedelta(hours=24)
         tail = candles("raw", symbol, bar_s, max(tail_from, start), end)
         if not hist.empty and not tail.empty:
             tail = tail[tail.t > hist.t.max()]
@@ -265,6 +270,7 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             v["from"] = datetime.fromtimestamp(ev["from"], UTC).replace(tzinfo=None)
             v["to"] = min(datetime.fromtimestamp(ev["to"], UTC).replace(tzinfo=None), now)
             v["follow"] = v["to"] >= now - timedelta(seconds=3 * pick_bar((v["to"] - v["from"]).total_seconds()))
+            v["custom"] = True
 
         width = max((v["to"] - v["from"]).total_seconds(), 60)
         bar = pick_bar(width)
@@ -301,7 +307,12 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             and load_from > EARLIEST
             and (d.t.min() - pd.Timestamp(load_from)).total_seconds() < 0.25 * (load_to - load_from).total_seconds()
         )
-        label = f"**{COINS[symbol]}** · {bar_label(bar)} bars · times in MYT (UTC+8)"
+        myt = timedelta(hours=8)
+        fmt = "%d %b %H:%M" if width < 3 * 86400 else "%d %b %Y"
+        shown = f"{(v['from'] + myt):{fmt}} → {(v['to'] + myt):{fmt}}"
+        label = f"**{COINS[symbol]}** · {bar_label(bar)} bars · {shown} MYT"
+        if v.get("custom"):
+            label += " · *your own zoom: click a range button to reset*"
         if coarse_before is not None:
             label += " · 1-minute bars further back (second-level data only exists since the stream started)"
         st.markdown(label)
@@ -472,11 +483,34 @@ with tab_health:
         "closing to its row landing in BigQuery, and **duplicates** are messages Pub/Sub delivered twice "
         "(removed in dbt). Updated hourly by dbt."
     )
+    refreshed = last_refresh()
+    if refreshed is not None:
+        age = datetime.now(UTC).replace(tzinfo=None) - refreshed
+        when = (refreshed + timedelta(hours=8)).strftime("%d %b %H:%M")
+        if live and age > timedelta(hours=2):
+            st.warning(
+                f"These tables were last rebuilt at {when} MYT, {age.total_seconds() / 3600:.0f} hours ago. "
+                "The hourly dbt job may have stopped: check the dbt workflow in GitHub Actions."
+            )
+        else:
+            st.caption(f"Last rebuilt by dbt at {when} MYT.")
     h = health()
     if not h.empty:
         c1, c2, c3, c4 = st.columns(4)
-        latest = h[h.hour_start == h.hour_start.max()]
-        c1.metric("Stream uptime (latest hour)", f"{latest.stream_uptime_pct.max():.0f}%")
+        # Headline uptime uses the last *complete* hour; the current hour is still filling up.
+        ref = datetime.now(UTC).replace(tzinfo=None) if live else h.hour_start.max() + timedelta(hours=1)
+        full = h[h.hour_start + timedelta(hours=1) <= ref]
+        if full.empty:
+            latest, label = h[h.hour_start == h.hour_start.max()], "Stream uptime (current hour, so far)"
+        else:
+            hour = full.hour_start.max()
+            latest = full[full.hour_start == hour]
+            label = f"Stream uptime ({(hour + timedelta(hours=8)):%H:00}–{(hour + timedelta(hours=9)):%H:00} MYT)"
+        c1.metric(
+            label,
+            f"{latest.stream_uptime_pct.max():.0f}%",
+            help="The last full hour. The current hour is still filling up.",
+        )
         btc = h[h.symbol == "BTCUSDT"]
         c2.metric("Bitcoin coverage", f"{btc.coverage_pct.mean():.1f}%" if not btc.empty else "–")
         c3.metric("p95 ingest delay", f"{h.p95_ingest_lag_seconds.median():.1f}s")

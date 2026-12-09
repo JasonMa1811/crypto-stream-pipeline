@@ -14,17 +14,44 @@
 <style>
   html, body { margin: 0; padding: 0; font-family: "Source Sans Pro", sans-serif; background: transparent; }
   #chart { width: 100%; position: relative; }
-  #loading { position: absolute; top: 6px; left: 10px; font-size: 12px; color: #888; z-index: 5; display: none; }
+  #loading { position: absolute; top: 30px; left: 8px; font-size: 12px; color: #888; z-index: 5; display: none; }
+  #legend { position: absolute; top: 4px; left: 8px; z-index: 5; font-size: 13px; color: #333; pointer-events: none;
+            background: rgba(255,255,255,0.85); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+  #legend b { font-weight: 600; } #legend .up { color: #26a69a; } #legend .down { color: #ef5350; } #legend .k { color: #888; }
+  #volLabel { position: absolute; left: 8px; z-index: 5; font-size: 11px; color: #888; pointer-events: none; }
 </style>
 </head>
 <body>
-<div id="chart"><div id="loading">loading…</div></div>
+<div id="chart"><div id="legend"></div><div id="loading">loading…</div><div id="volLabel">Volume (USD)</div></div>
 <script src="lightweight-charts.standalone.production.js"></script>
 <script>
 (function () {
   const send = (type, extra) => window.parent.postMessage(Object.assign({ isStreamlitMessage: true, type }, extra), "*");
   const el = document.getElementById("chart");
   const loading = document.getElementById("loading");
+  const legend = document.getElementById("legend");
+  const volLabel = document.getElementById("volLabel");
+  const pad = (n) => String(n).padStart(2, "0");
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  // Series times are already shifted to MYT, so they are read with the UTC getters.
+  function fmtTime(t, bar) {
+    const d = new Date(t * 1000);
+    const day = d.getUTCDate() + " " + MONTHS[d.getUTCMonth()] + " " + d.getUTCFullYear();
+    if (bar >= 86400) return day;
+    const hm = pad(d.getUTCHours()) + ":" + pad(d.getUTCMinutes());
+    return bar < 60 ? day + " " + hm + ":" + pad(d.getUTCSeconds()) : day + " " + hm;
+  }
+  function fmtPrice(p) {
+    return p >= 1 ? p.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : p.toFixed(4);
+  }
+  function fmtVol(v) {  // 1234567 -> 1.23M
+    const a = Math.abs(v);
+    if (a >= 1e9) return (v / 1e9).toFixed(2) + "B";
+    if (a >= 1e6) return (v / 1e6).toFixed(2) + "M";
+    if (a >= 1e3) return (v / 1e3).toFixed(1) + "K";
+    return v.toFixed(0);
+  }
+  let rowsByTime = new Map();  // shifted time -> [t, open, high, low, close, volume]
 
   let chart = null, line = null, candles = null, volume = null;
   let times = [];          // bar start times (UTC seconds) of the data on screen
@@ -40,22 +67,49 @@
     chart = LightweightCharts.createChart(el, {
       height,
       autoSize: true,
-      layout: { background: { color: "transparent" }, textColor: "#555", fontSize: 12 },
+      // The TradingView credit is a text line under the chart instead of a logo on it (the licence allows either).
+      layout: { background: { color: "transparent" }, textColor: "#555", fontSize: 12, attributionLogo: false },
       grid: { vertLines: { color: "#f0f0f0" }, horzLines: { color: "#f0f0f0" } },
       rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.25 } },
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 3,
                    shiftVisibleRangeOnNewBar: false },
       crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
-      localization: { priceFormatter: (p) => p >= 1 ? p.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : p.toFixed(4) },
+      localization: { locale: "en-US", timeFormatter: (t) => fmtTime(t, args.bar || 60) },
     });
-    line = chart.addLineSeries({ color: "#1f77b4", lineWidth: 1.5, priceLineVisible: true, lastValueVisible: true });
+    line = chart.addLineSeries({ color: "#1f77b4", lineWidth: 1.5, priceLineVisible: true, lastValueVisible: true,
+                               priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.0001 } });
     candles = chart.addCandlestickSeries({ upColor: "#26a69a", downColor: "#ef5350", wickUpColor: "#26a69a",
-                                          wickDownColor: "#ef5350", borderVisible: false });
-    volume = chart.addHistogramSeries({ priceScaleId: "vol", priceFormat: { type: "volume" }, lastValueVisible: false,
-                                        priceLineVisible: false });
+                                          wickDownColor: "#ef5350", borderVisible: false,
+                                          priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.0001 } });
+    // Volume sits in the bottom 20% on its own hidden scale (like TradingView); its value shows in the legend.
+    volume = chart.addHistogramSeries({ priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false,
+                                        priceFormat: { type: "custom", formatter: fmtVol, minMove: 1 } });
     chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
+    volLabel.style.top = Math.round(height * 0.8 - 30) + "px";
+    chart.subscribeCrosshairMove((param) => showLegend(param && param.time !== undefined ? param.time : null));
     chart.timeScale().subscribeVisibleLogicalRangeChange(onUserMove);
     send("streamlit:setFrameHeight", { height });
+  }
+
+  // ---- the line at the top-left: values of the bar under the mouse (or the newest bar) ----
+  function showLegend(t) {
+    let r = t !== null ? rowsByTime.get(t) : null;
+    if (!r) {
+      const last = args.data && args.data[args.data.length - 1];
+      if (!last) { legend.innerHTML = ""; return; }
+      r = last; t = last[0] + (args.tz_offset_s || 0);
+    }
+    const o = r[1], h = r[2], l = r[3], c = r[4], v = r[5];
+    const cls = c >= o ? "up" : "down";
+    const val = (x) => '<b class="' + cls + '">' + fmtPrice(x) + "</b>";
+    const chg = o ? ((c - o) / o) * 100 : 0;
+    const price = args.bar < 60
+      ? '<span class="k">Price</span> ' + val(c)
+      : '<span class="k">O</span> ' + val(o) + ' <span class="k">H</span> ' + val(h) +
+        ' <span class="k">L</span> ' + val(l) + ' <span class="k">C</span> ' + val(c) +
+        ' <span class="' + cls + '">' + (chg >= 0 ? "+" : "") + chg.toFixed(2) + "%</span>";
+    legend.innerHTML = '<span class="k">' + fmtTime(t, args.bar) + "</span> &nbsp;" + price +
+      ' &nbsp;<span class="k">Volume</span> <b>$' + fmtVol(v) + "</b>";
   }
 
   // ---- time <-> bar index (bars are evenly spaced by index; beyond the data we extrapolate by bar size) ----
@@ -123,6 +177,7 @@
     const tz = a.tz_offset_s || 0;          // shift so the axis shows local time (MYT)
     const rows = a.data;                    // [t, open, high, low, close, volume]
     times = rows.map((r) => r[0]);
+    rowsByTime = new Map(rows.map((r) => [r[0] + tz, r]));
     const useLine = a.bar < 60;
     line.setData(useLine ? rows.map((r) => ({ time: r[0] + tz, value: r[4] })) : []);
     candles.setData(useLine ? [] : rows.map((r) => ({ time: r[0] + tz, open: r[1], high: r[2], low: r[3], close: r[4] })));
@@ -131,6 +186,8 @@
     (useLine ? candles : line).setMarkers([]);
     const have = new Set(times);
     target.setMarkers((a.markers || []).filter((m) => have.has(m.time)).map((m) => Object.assign({}, m, { time: m.time + tz })));
+
+    showLegend(null);
 
     // ---- where should the view be? ----
     // The internal index<->time maps use UTC; the series use shifted times, but the shift is the same for all.

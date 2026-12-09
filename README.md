@@ -133,6 +133,12 @@ counted rather than silently put in the wrong bar.
 while one e2-micro VM is in GCP's free tier. The VM runs Container-Optimized OS and pulls the image on boot, so a
 deploy is just "push image, restart VM".
 
+**Why no service account key for GitHub Actions?** A key file is a password that never expires; if it leaks (in a
+screenshot, a log, a fork) anyone can use it until someone notices. Instead, each workflow run gets a signed ID token
+from GitHub, and Google swaps it for a login that lasts one hour, only for this repo
+([Workload Identity Federation](docs/keyless-login.md)). Only the Streamlit dashboard still has a key, because
+Streamlit Community Cloud can't do this, and that account can only read data.
+
 **Why does the same dbt project run on DuckDB?** A few small macros (`first_by`, `last_by`, etc.) hide the dialect
 differences, so CI and the demo run every model and test locally without a cloud account.
 
@@ -159,10 +165,12 @@ You need a GCP project with billing turned on (usage stays in the free tier).
    ```bash
    curl -sL https://raw.githubusercontent.com/JasonMa1811/crypto-stream-pipeline/main/scripts/setup_gcp.sh | bash -s -- YOUR_PROJECT_ID
    ```
-2. Paste the two values it prints into **GitHub → Settings → Secrets → Actions**: `GCP_SA_KEY` and `GCP_PROJECT`.
-3. Run the **deploy** workflow (Actions tab → deploy → Run workflow). Terraform creates everything and the stream starts.
-4. Run the **backfill** workflow once to load past candles (1-minute for 30 days, hourly for a year, daily for 5 years).
-5. Optional: deploy `dashboard/app.py` on [Streamlit Community Cloud](https://share.streamlit.io) and paste the second
+   GitHub Actions logs in **without a key** (Workload Identity Federation), so there is no GitHub secret to paste.
+   If you forked the repo, change the repo name and owner id in `scripts/setup_wif.sh`, `infra/terraform/wif.tf`
+   and `.github/actions/gcp-login/action.yml` first. How it works: [docs/keyless-login.md](docs/keyless-login.md).
+2. Run the **deploy** workflow (Actions tab → deploy → Run workflow). Terraform creates everything and the stream starts.
+3. Run the **backfill** workflow once to load past candles (1-minute for 30 days, hourly for a year, daily for 5 years).
+4. Optional: deploy `dashboard/app.py` on [Streamlit Community Cloud](https://share.streamlit.io) and paste the
    block the script printed into the app's **Secrets**. Without secrets, the app runs in demo mode.
 
 ## Repository layout

@@ -4,8 +4,9 @@
 #   curl -sL https://raw.githubusercontent.com/JasonMa1811/crypto-stream-pipeline/main/scripts/setup_gcp.sh | bash -s -- YOUR_PROJECT_ID
 #
 # It enables the APIs, creates a bucket for Terraform state, a deploy account
-# for GitHub Actions, and a read-only account for the dashboard, then prints
-# the two keys you need to paste. Safe to run more than once.
+# for GitHub Actions (keyless login, see scripts/setup_wif.sh), and a read-only
+# account for the dashboard, then prints the one key you need to paste (Streamlit's).
+# Safe to run more than once, but each run makes a new dashboard key.
 set -euo pipefail
 
 PROJECT="${1:?usage: setup_gcp.sh PROJECT_ID}"
@@ -48,22 +49,18 @@ done
 gcloud storage buckets add-iam-policy-binding "gs://$BUCKET" --member="serviceAccount:$DEPLOYER" \
   --role=roles/storage.objectAdmin --quiet >/dev/null
 
-gcloud iam service-accounts keys create /tmp/deployer.json --iam-account="$DEPLOYER" --quiet
+# GitHub Actions gets a keyless login instead of a key file.
+curl -sL "https://raw.githubusercontent.com/JasonMa1811/crypto-stream-pipeline/main/scripts/setup_wif.sh" | bash -s -- "$PROJECT"
+
+# Streamlit Community Cloud can't do keyless login, so the read-only dashboard account gets a key.
 gcloud iam service-accounts keys create /tmp/dashboard.json --iam-account="$DASHBOARD" --quiet
 
 cat <<MSG
 
 ==================================================================
-Done. Two things to paste:
+Done. GitHub needs no secret (keyless login). One thing to paste:
 
-1) GitHub: https://github.com/JasonMa1811/crypto-stream-pipeline/settings/secrets/actions
-   New repository secret  GCP_SA_KEY   = all the lines between the dashes below
-   New repository secret  GCP_PROJECT  = $PROJECT   (optional: taken from the key if missing)
-------------------------------------------------------------------
-$(base64 -w 60 /tmp/deployer.json)
-------------------------------------------------------------------
-
-2) Streamlit (Create app > Advanced settings > Secrets), paste this block:
+Streamlit (Create app > Advanced settings > Secrets), paste this block:
 ------------------------------------------------------------------
 gcp_project = "$PROJECT"
 gcp_key_b64 = '''
@@ -71,4 +68,4 @@ $(base64 -w 60 /tmp/dashboard.json)
 '''
 ------------------------------------------------------------------
 MSG
-rm -f /tmp/deployer.json /tmp/dashboard.json
+rm -f /tmp/dashboard.json

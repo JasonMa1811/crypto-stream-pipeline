@@ -1,0 +1,20 @@
+name: job-check
+on:
+  push:
+    branches: [claude/project-thread-9c54jz]
+    paths: [".github/workflows/job-check.yml"]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/gcp-login
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: List recent runs started by Cloud Scheduler
+        run: |
+          gcloud scheduler jobs list --location us-central1
+          gcloud run jobs executions list --job crypto-dbt-hourly --region us-central1 --limit 8 --format 'table(metadata.name,metadata.creationTimestamp,status.conditions[0].type,status.conditions[0].status,status.succeededCount,status.failedCount)'
+          gcloud run jobs executions list --job crypto-backfill-daily --region us-central1 --limit 3 --format 'table(metadata.name,metadata.creationTimestamp,status.succeededCount,status.failedCount)'

@@ -15,10 +15,12 @@
   html, body { margin: 0; padding: 0; font-family: "Source Sans Pro", sans-serif; background: transparent; }
   #chart { width: 100%; position: relative; }
   #loading { position: absolute; top: 30px; left: 8px; font-size: 12px; color: #888; z-index: 5; display: none; }
-  #legend { position: absolute; top: 4px; left: 8px; z-index: 5; font-size: 13px; color: #333; pointer-events: none;
-            background: rgba(255,255,255,0.85); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
-  #legend b { font-weight: 600; } #legend .up { color: #26a69a; } #legend .down { color: #ef5350; } #legend .k { color: #888; }
-  #volLabel { position: absolute; left: 8px; z-index: 5; font-size: 11px; color: #888; pointer-events: none; }
+  :root { --text: #333; --muted: #888; --legend-bg: rgba(255,255,255,0.85); }
+  body.dark { --text: #e6e6e6; --muted: #9aa0a6; --legend-bg: rgba(14,17,23,0.85); }
+  #legend { position: absolute; top: 4px; left: 8px; z-index: 5; font-size: 13px; color: var(--text); pointer-events: none;
+            background: var(--legend-bg); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
+  #legend b { font-weight: 600; } #legend .up { color: #26a69a; } #legend .down { color: #ef5350; } #legend .k { color: var(--muted); }
+  #volLabel { position: absolute; left: 8px; z-index: 5; font-size: 11px; color: var(--muted); pointer-events: none; }
 </style>
 </head>
 <body>
@@ -53,7 +55,7 @@
   }
   let rowsByTime = new Map();  // shifted time -> [t, open, high, low, close, volume]
 
-  let chart = null, line = null, candles = null, volume = null;
+  let chart = null, line = null, candles = null, volume = null, lineMarkers = null, candleMarkers = null;
   let times = [];          // bar start times (UTC seconds) of the data on screen
   let args = {};           // last args from Python
   let lastNonce = null, seq = 0, lastSent = "";
@@ -62,33 +64,64 @@
   let userActive = false;  // only react to moves the user made (not resizes or our own view changes)
   ["wheel", "mousedown", "touchstart"].forEach((ev) => el.addEventListener(ev, () => { userActive = true; }, { passive: true }));
 
+  // Colours for Streamlit's light and dark themes.
+  const THEMES = {
+    light: { text: "#555", grid: "#f0f0f0", line: "#1f77b4", separator: "#e0e0e0" },
+    dark: { text: "#b0b3b8", grid: "rgba(255,255,255,0.06)", line: "#4ea8ff", separator: "#30343c" },
+  };
+  let themeName = null;
+  const VOLUME_SHARE = 0.25;  // volume pane takes a quarter of the chart's height
+
+  function applyTheme(name) {
+    if (name === themeName) return;
+    themeName = name;
+    const t = THEMES[name];
+    document.body.classList.toggle("dark", name === "dark");
+    chart.applyOptions({
+      layout: { textColor: t.text, panes: { separatorColor: t.separator, separatorHoverColor: t.separator } },
+      grid: { vertLines: { color: t.grid }, horzLines: { color: t.grid } },
+    });
+    line.applyOptions({ color: t.line });
+  }
+
   function build(height) {
     el.style.height = height + "px";
-    chart = LightweightCharts.createChart(el, {
+    const L = LightweightCharts;
+    chart = L.createChart(el, {
       height,
       autoSize: true,
       // The TradingView credit is a text line under the chart instead of a logo on it (the licence allows either).
-      layout: { background: { color: "transparent" }, textColor: "#555", fontSize: 12, attributionLogo: false },
-      grid: { vertLines: { color: "#f0f0f0" }, horzLines: { color: "#f0f0f0" } },
-      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.25 } },
+      layout: { background: { color: "transparent" }, fontSize: 12, attributionLogo: false,
+                panes: { enableResize: false } },
+      rightPriceScale: { borderVisible: false, scaleMargins: { top: 0.08, bottom: 0.05 } },
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 3,
                    shiftVisibleRangeOnNewBar: false },
-      crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+      crosshair: { mode: L.CrosshairMode.Normal },
       localization: { locale: "en-US", timeFormatter: (t) => fmtTime(t, args.bar || 60) },
     });
-    line = chart.addLineSeries({ color: "#1f77b4", lineWidth: 1.5, priceLineVisible: true, lastValueVisible: true,
-                               priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.0001 } });
-    candles = chart.addCandlestickSeries({ upColor: "#26a69a", downColor: "#ef5350", wickUpColor: "#26a69a",
-                                          wickDownColor: "#ef5350", borderVisible: false,
-                                          priceFormat: { type: "custom", formatter: fmtPrice, minMove: 0.0001 } });
-    // Volume sits in the bottom 20% on its own hidden scale (like TradingView); its value shows in the legend.
-    volume = chart.addHistogramSeries({ priceScaleId: "vol", lastValueVisible: false, priceLineVisible: false,
-                                        priceFormat: { type: "custom", formatter: fmtVol, minMove: 1 } });
-    chart.priceScale("vol").applyOptions({ scaleMargins: { top: 0.8, bottom: 0 } });
-    volLabel.style.top = Math.round(height * 0.8 - 30) + "px";
+    const priceFormat = { type: "custom", formatter: fmtPrice, minMove: 0.0001 };
+    line = chart.addSeries(L.LineSeries, { lineWidth: 1.5, priceLineVisible: true, lastValueVisible: true, priceFormat });
+    candles = chart.addSeries(L.CandlestickSeries, { upColor: "#26a69a", downColor: "#ef5350", wickUpColor: "#26a69a",
+                                                     wickDownColor: "#ef5350", borderVisible: false, priceFormat });
+    lineMarkers = L.createSeriesMarkers(line, []);
+    candleMarkers = L.createSeriesMarkers(candles, []);
+    // Volume gets its own pane (index 1) under the price, with its own scale on the right (1.2M, 3.4K ...).
+    volume = chart.addSeries(L.HistogramSeries, { lastValueVisible: false, priceLineVisible: false,
+                                                  priceFormat: { type: "custom", formatter: fmtVol, minMove: 1 } }, 1);
+    volume.priceScale().applyOptions({ scaleMargins: { top: 0.15, bottom: 0 }, borderVisible: false });
+    const panes = chart.panes();
+    panes[0].setStretchFactor(1 - VOLUME_SHARE);
+    panes[1].setStretchFactor(VOLUME_SHARE);
+    applyTheme("light");
     chart.subscribeCrosshairMove((param) => showLegend(param && param.time !== undefined ? param.time : null));
     chart.timeScale().subscribeVisibleLogicalRangeChange(onUserMove);
     send("streamlit:setFrameHeight", { height });
+    requestAnimationFrame(placeVolumeLabel);
+  }
+
+  function placeVolumeLabel() {  // put "Volume (USD)" at the top-left of the volume pane
+    const priceH = chart.paneSize(0).height;
+    volLabel.style.top = (priceH + 4) + "px";
   }
 
   // ---- the line at the top-left: values of the bar under the mouse (or the newest bar) ----
@@ -181,9 +214,9 @@
     const useLine = a.bar < 60;
     line.setData(useLine ? rows.map((r) => ({ time: r[0] + tz, value: r[4] })) : []);
     candles.setData(useLine ? [] : rows.map((r) => ({ time: r[0] + tz, open: r[1], high: r[2], low: r[3], close: r[4] })));
-    volume.setData(rows.map((r) => ({ time: r[0] + tz, value: r[5], color: r[4] >= r[1] ? "#26a69a88" : "#ef535088" })));
-    const target = useLine ? line : candles;
-    (useLine ? candles : line).setMarkers([]);
+    volume.setData(rows.map((r) => ({ time: r[0] + tz, value: r[5], color: r[4] >= r[1] ? "#26a69acc" : "#ef5350cc" })));
+    const target = useLine ? lineMarkers : candleMarkers;
+    (useLine ? candleMarkers : lineMarkers).setMarkers([]);
     const have = new Set(times);
     target.setMarkers((a.markers || []).filter((m) => have.has(m.time)).map((m) => Object.assign({}, m, { time: m.time + tz })));
 
@@ -204,7 +237,11 @@
   }
 
   window.addEventListener("message", (e) => {
-    if (e.data && e.data.type === "streamlit:render") render(e.data.args);
+    if (!(e.data && e.data.type === "streamlit:render")) return;
+    render(e.data.args);
+    const th = e.data.theme;  // Streamlit sends its theme with every render
+    applyTheme(th && th.base === "dark" ? "dark" : "light");
+    placeVolumeLabel();
   });
   send("streamlit:componentReady", { apiVersion: 1 });
 })();

@@ -322,7 +322,7 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             now=_epoch(now),
             markers=markers,
             tz_offset_s=MYT_OFFSET_S,
-            height=460,
+            height=520,
             key=f"chart_{key}",
             default=None,
         )

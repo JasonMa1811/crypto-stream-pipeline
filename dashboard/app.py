@@ -15,9 +15,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pandas as pd
-import plotly.graph_objects as go
 import streamlit as st
-from plotly.subplots import make_subplots
+import streamlit.components.v1 as components
 
 sys.path.insert(0, str(Path(__file__).parent))
 from warehouse import DEMO_DB, ROOT, BigQueryBackend, DuckDBBackend  # noqa: E402
@@ -118,21 +117,45 @@ def price_fmt(x: float) -> str:
     return f"{x:,.2f}" if x >= 1 else f"{x:,.4f}"
 
 
-# Range -> (how far back, which table, bar size in seconds). Short ranges read raw 1-second bars;
-# longer ones read dbt candle tables, which never expire, so every query stays small.
+# Range buttons are shortcuts: they set how much time the chart shows first. After that, scrolling and
+# zooming decide what is loaded (see time_chart below).
 RANGES = {
-    "15m": (timedelta(minutes=15), "raw", 1),
-    "1H": (timedelta(hours=1), "raw", 5),
-    "6H": (timedelta(hours=6), "fct_candles_1m", 60),
-    "1D": (timedelta(days=1), "fct_candles_1m", 300),
-    "5D": (timedelta(days=5), "fct_candles_1m", 900),
-    "1W": (timedelta(days=7), "fct_candles_1h", 3600),
-    "1M": (timedelta(days=30), "fct_candles_1h", 4 * 3600),
-    "3M": (timedelta(days=90), "fct_candles_1d", 86400),
-    "1Y": (timedelta(days=365), "fct_candles_1d", 86400),
-    "All": (None, "fct_candles_1d", 7 * 86400),
+    "15m": timedelta(minutes=15),
+    "1H": timedelta(hours=1),
+    "6H": timedelta(hours=6),
+    "1D": timedelta(days=1),
+    "5D": timedelta(days=5),
+    "1W": timedelta(days=7),
+    "1M": timedelta(days=30),
+    "3M": timedelta(days=90),
+    "1Y": timedelta(days=365),
+    "All": None,
 }
 LIVE_RANGES = {"15m", "1H"}  # these auto-refresh; longer ranges change too slowly to need it
+EARLIEST = datetime(2017, 7, 1)  # before Binance existed: "All" starts here
+
+# Bar sizes the chart can switch between, and where each one is read from. Short bars come from raw
+# 1-second data (kept 60 days); longer bars from dbt candle tables, which never expire. The chart picks
+# the smallest bar that keeps the visible part under MAX_BARS, so every query stays small.
+BAR_SIZES = [1, 5, 15, 60, 300, 900, 3600, 4 * 3600, 86400, 7 * 86400]
+MAX_BARS = 900
+MYT_OFFSET_S = 8 * 3600  # the chart's time axis shows Malaysia time
+
+_time_chart = components.declare_component("time_chart", path=str(Path(__file__).parent / "time_chart"))
+
+
+def pick_bar(span_s: float) -> int:
+    return next((b for b in BAR_SIZES if span_s / b <= MAX_BARS), BAR_SIZES[-1])
+
+
+def source_table(bar_s: int) -> str:
+    if bar_s < 60:
+        return "raw"
+    if bar_s < 3600:
+        return "fct_candles_1m"
+    if bar_s < 86400:
+        return "fct_candles_1h"
+    return "fct_candles_1d"
 
 
 def bar_label(seconds: int) -> str:
@@ -145,7 +168,7 @@ def bar_label(seconds: int) -> str:
     return "daily" if seconds == 86400 else "weekly"
 
 
-@st.cache_data(ttl=LIVE_REFRESH_S, show_spinner=False)
+@st.cache_data(ttl=LIVE_REFRESH_S, show_spinner=False, max_entries=500)
 def candles(table, symbol, bucket_s, start, end):
     return backend.candles(table, symbol, bucket_s, start, end)
 
@@ -155,111 +178,157 @@ def latest_bucket(table, symbol):
     return backend.latest_bucket(table, symbol)
 
 
-def price_history(symbol: str, rng: str, end: datetime) -> pd.DataFrame:
-    """Candles for a range. dbt tables refresh hourly, so the newest part comes from raw bars."""
-    span, table, bucket_s = RANGES[rng]
-    start = end - span if span else None
+def load_bars(symbol: str, bar_s: int, start: datetime, end: datetime) -> pd.DataFrame:
+    """Candles of bar_s seconds between start and end, from the cheapest table that has them.
+
+    - dbt tables refresh hourly, so their newest part is topped up from raw bars.
+    - Raw 1-second data only goes back 60 days (and to when the stream started), so for older
+      times the chart falls back to 1-minute candles.
+    """
+    table = source_table(bar_s)
     if table == "raw":
-        return candles("raw", symbol, bucket_s, start, end)
-    hist = candles(table, symbol, bucket_s, start, end)
+        d = candles("raw", symbol, bar_s, start, end)
+        first = pd.Timestamp(d.t.min()) if not d.empty else pd.Timestamp(end)
+        if first > pd.Timestamp(start) + pd.Timedelta(minutes=5):
+            older = load_bars(symbol, 60, start, first.to_pydatetime())
+            older = older[older.t < first]
+            if not older.empty:
+                d = pd.concat([older, d], ignore_index=True)
+                d.attrs["coarse_before"] = first
+        return d
+    hist = candles(table, symbol, bar_s, start, end)
     last = latest_bucket(table, symbol)
-    tail_from = max(last, end - timedelta(hours=3)) if last else end - timedelta(hours=3)
-    tail = candles("raw", symbol, bucket_s, tail_from, end)
-    if not hist.empty and not tail.empty:
-        tail = tail[tail.t > hist.t.max()]
-    return pd.concat([hist, tail], ignore_index=True)
+    if end > datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=3) or not live:
+        tail_from = max(last, end - timedelta(hours=3)) if last else end - timedelta(hours=3)
+        tail = candles("raw", symbol, bar_s, max(tail_from, start), end)
+        if not hist.empty and not tail.empty:
+            tail = tail[tail.t > hist.t.max()]
+        hist = pd.concat([hist, tail], ignore_index=True)
+    return hist
 
 
-def add_gaps(d: pd.DataFrame, bucket_s: int) -> pd.DataFrame:
-    """Insert empty points where data is missing, so lines show a break instead of a straight join."""
-    if len(d) < 2:
-        return d
-    gap = d.t.diff().dt.total_seconds() > max(30, 3 * bucket_s)
-    if not gap.any():
-        return d
-    breaks = pd.DataFrame({"t": d.t[gap] - pd.Timedelta(seconds=bucket_s)})
-    return pd.concat([d, breaks], ignore_index=True).sort_values("t")
+def _floor(t: datetime, step_s: int) -> datetime:
+    ts = int(t.replace(tzinfo=UTC).timestamp())
+    return datetime.fromtimestamp(ts // step_s * step_s, UTC).replace(tzinfo=None)
+
+
+def _num(x) -> float:
+    return 0.0 if pd.isna(x) else float(x)
+
+
+def _epoch(t) -> int:
+    return int(pd.Timestamp(t).tz_localize("UTC").timestamp())
 
 
 def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None:
-    rng = st.segmented_control("Range", list(RANGES), default=default_range, key=f"range_{key}") or default_range
-    span, table, bucket_s = RANGES[rng]
-    refresh = rng in LIVE_RANGES and not paused
+    """A price chart you can scroll back in time. Zooming out switches to bigger bars automatically."""
+    sk, rk = f"view_{key}", f"range_{key}"
+
+    def on_range():  # clicking the selected button again un-selects it: treat that as "jump back"
+        if st.session_state[rk] is None:
+            st.session_state[rk] = st.session_state.get(f"{rk}_last", default_range)
+        st.session_state[f"{rk}_last"] = st.session_state[rk]
+        st.session_state.pop(sk, None)
+
+    if rk not in st.session_state:
+        st.session_state[rk] = default_range
+    st.segmented_control("Range", list(RANGES), key=rk, on_change=on_range)
+    if st.session_state.get(f"{sk}_symbol") != symbol:
+        st.session_state.pop(sk, None)
+        st.session_state[f"{sk}_symbol"] = symbol
+
+    # Auto-refresh only while watching the last hour or less at the live edge.
+    cur = st.session_state.get(sk)
+    if cur is None:
+        watching_live = (st.session_state[rk] or default_range) in LIVE_RANGES
+    else:
+        watching_live = cur["follow"] and (cur["to"] - cur["from"]) <= timedelta(hours=1)
+    refresh = watching_live and not paused
 
     @st.fragment(run_every=(LIVE_REFRESH_S if live else 3) if refresh else None)
     def chart() -> None:
-        if rng in LIVE_RANGES:
-            end = now_cursor()
-        else:  # history ranges end now, rounded to 5 minutes so the query cache is shared
-            t = int(time.time()) // 300 * 300
-            end = datetime.fromtimestamp(t, UTC).replace(tzinfo=None)
-        d = price_history(symbol, rng, end)
-        if d.empty:
-            st.info(f"No data for {COINS[symbol]} in this range yet.")
-            return
-        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
-        if bucket_s < 60:
-            g = add_gaps(d, bucket_s)
-            fig.add_trace(
-                go.Scatter(x=g.t, y=g.close, mode="lines", line={"width": 1.5}, name="Price", connectgaps=False),
-                row=1,
-                col=1,
-            )
+        now = now_cursor()
+        v = st.session_state.get(sk)
+        if v is None:  # first view, or a range button was pressed
+            span = RANGES[st.session_state[rk] or default_range]
+            frm = now - span if span else EARLIEST
+            v = {"from": frm, "to": now, "follow": True, "nonce": st.session_state.get(f"{sk}_n", 0) + 1, "seq": 0}
+            st.session_state[f"{sk}_n"] = v["nonce"]
+            st.session_state[sk] = v
+            jump = True
         else:
-            fig.add_trace(
-                go.Candlestick(x=d.t, open=d.open, high=d.high, low=d.low, close=d.close, name="Price"),
-                row=1,
-                col=1,
-            )
-        up = d.close >= d.open
-        fig.add_trace(
-            go.Bar(
-                x=d.t, y=d.quote_volume, name="Volume (USD)", marker_color=["#26a69a" if u else "#ef5350" for u in up]
-            ),
-            row=2,
-            col=1,
-        )
-        if span is not None and span <= timedelta(days=1):
-            a = alerts(end)
-            a = a[(a.symbol == symbol) & (a.alert_at > end - span)]
-            if not a.empty:
-                fig.add_trace(
-                    go.Scatter(
-                        x=a.alert_at,
-                        y=a.price,
-                        mode="markers",
-                        name="Spike alert",
-                        marker={
-                            "size": 13,
-                            "symbol": ["triangle-up" if x == "up" else "triangle-down" for x in a.direction],
-                            "color": ["#2ca02c" if x == "up" else "#d62728" for x in a.direction],
-                        },
-                        hovertext=[
-                            f"Spike {x} {p:+.2f}% in 60s" for x, p in zip(a["direction"], a["pct_change"], strict=True)
-                        ],
-                    ),
-                    row=1,
-                    col=1,
+            jump = False
+
+        ev = st.session_state.get(f"chart_{key}")  # what the chart asked for last time
+        if ev and ev.get("nonce") == v["nonce"] and ev.get("seq", 0) > v["seq"]:
+            v["seq"] = ev["seq"]
+            v["from"] = datetime.fromtimestamp(ev["from"], UTC).replace(tzinfo=None)
+            v["to"] = min(datetime.fromtimestamp(ev["to"], UTC).replace(tzinfo=None), now)
+            v["follow"] = v["to"] >= now - timedelta(seconds=3 * pick_bar((v["to"] - v["from"]).total_seconds()))
+
+        width = max((v["to"] - v["from"]).total_seconds(), 60)
+        bar = pick_bar(width)
+        if v["follow"]:  # live: keep the right edge at "now"
+            v["to"] = now
+            v["from"] = now - timedelta(seconds=width) if not jump else v["from"]
+        grid = bar * 100  # snap the loaded window to a grid so nearby scrolls reuse the cached query
+        load_from = max(_floor(v["from"] - timedelta(seconds=width), grid), EARLIEST)
+        load_to = now if v["follow"] else min(_floor(v["to"] + timedelta(seconds=width / 2 + grid), grid), now)
+        d = load_bars(symbol, bar, load_from, load_to)
+        coarse_before = d.attrs.get("coarse_before")
+        d = d.dropna(subset=["close"]).drop_duplicates("t", keep="last").sort_values("t")
+
+        markers = []
+        if bar < 3600:
+            a = alerts(now)
+            a = a[(a.symbol == symbol) & (a.alert_at >= load_from)]
+            for r in a.itertuples():
+                t = _epoch(r.alert_at) // bar * bar
+                up = r.direction == "up"
+                markers.append(
+                    {
+                        "time": t,
+                        "position": "belowBar" if up else "aboveBar",
+                        "color": "#2ca02c" if up else "#d62728",
+                        "shape": "arrowUp" if up else "arrowDown",
+                        "text": f"{r.pct_change:+.2f}%",
+                    }
                 )
-        fig.update_layout(
-            height=480,
-            margin={"l": 10, "r": 10, "t": 40, "b": 10},
-            title=f"{COINS[symbol]} · {bar_label(bucket_s)} bars · {rng} (USD)",
-            showlegend=False,
-            dragmode="pan",
-            xaxis_rangeslider_visible=False,
-            uirevision=f"{key}-{symbol}-{rng}",  # keep the user's zoom when the chart refreshes
+            markers.sort(key=lambda m: m["time"])
+
+        has_older = (
+            not d.empty
+            and load_from > EARLIEST
+            and (d.t.min() - pd.Timestamp(load_from)).total_seconds() < 0.25 * (load_to - load_from).total_seconds()
         )
-        fig.update_yaxes(title_text="Volume", row=2, col=1)
-        st.plotly_chart(
-            fig,
-            use_container_width=True,
+        label = f"**{COINS[symbol]}** · {bar_label(bar)} bars · times in MYT (UTC+8)"
+        if coarse_before is not None:
+            label += " · 1-minute bars further back (second-level data only exists since the stream started)"
+        st.markdown(label)
+        _time_chart(
+            data=[
+                [_epoch(r.t), float(r.open), float(r.high), float(r.low), float(r.close), _num(r.quote_volume)]
+                for r in d.itertuples()
+            ],
+            bar=bar,
+            bar_sizes=BAR_SIZES,
+            max_bars=MAX_BARS,
+            view={"from": _epoch(v["from"]), "to": _epoch(v["to"])},
+            view_nonce=v["nonce"],
+            follow=v["follow"],
+            has_older=bool(has_older),
+            loaded_from=_epoch(load_from),
+            loaded_to=_epoch(load_to),
+            now=_epoch(now),
+            markers=markers,
+            tz_offset_s=MYT_OFFSET_S,
+            height=460,
             key=f"chart_{key}",
-            config={"scrollZoom": True, "displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]},
+            default=None,
         )
         st.caption(
-            f"Scroll to zoom, drag to move, double-click to reset · up to {end:%Y-%m-%d %H:%M} UTC · "
-            f"{len(d):,} bars"
+            "Drag to go back in time, scroll or pinch to zoom. Zoom out and bars grow from seconds to minutes, "
+            f"hours and days. {len(d):,} bars loaded."
         )
 
     chart()

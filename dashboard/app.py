@@ -188,7 +188,11 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
 
     @st.fragment(run_every=(LIVE_REFRESH_S if live else 3) if refresh else None)
     def chart() -> None:
-        end = now_cursor() if rng in LIVE_RANGES else (now_cursor() if live else time_range()[1])
+        if rng in LIVE_RANGES:
+            end = now_cursor()
+        else:  # history ranges end now, rounded to 5 minutes so the query cache is shared
+            t = int(time.time()) // 300 * 300
+            end = datetime.fromtimestamp(t, UTC).replace(tzinfo=None)
         d = price_history(symbol, rng, end)
         if d.empty:
             st.info(f"No data for {COINS[symbol]} in this range yet.")

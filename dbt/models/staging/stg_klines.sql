@@ -2,13 +2,13 @@
 with ranked as (
     select
         *,
-        row_number() over (partition by interval, symbol, open_time order by loaded_at desc) as copy_number
+        row_number() over (partition by candle_interval, symbol, open_time order by loaded_at desc) as copy_number
     from {{ source('crypto_raw', 'klines') }}
 )
 
 select
     data_source,
-    interval,
+    candle_interval,
     symbol,
     open_time as bucket_start,
     open,

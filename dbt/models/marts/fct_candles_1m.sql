@@ -8,7 +8,7 @@ with official as (
     select symbol, bucket_start, open, high, low, close, volume, quote_volume, trade_count,
            'backfill' as data_source
     from {{ ref('stg_klines') }}
-    where interval = '1m'
+    where candle_interval = '1m'
     {% if since %}and bucket_start >= {{ since }}{% endif %}
 ),
 

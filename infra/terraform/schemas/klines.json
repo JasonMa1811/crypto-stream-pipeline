@@ -1,6 +1,6 @@
 [
   {"name": "data_source", "type": "STRING", "mode": "REQUIRED"},
-  {"name": "interval", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "candle_interval", "type": "STRING", "mode": "REQUIRED"},
   {"name": "symbol", "type": "STRING", "mode": "REQUIRED"},
   {"name": "open_time", "type": "TIMESTAMP", "mode": "REQUIRED"},
   {"name": "open", "type": "FLOAT64", "mode": "REQUIRED"},

@@ -331,6 +331,6 @@ resource "google_bigquery_table" "klines" {
     type  = "MONTH"
     field = "open_time"
   }
-  clustering = ["interval", "symbol"]
+  clustering = ["candle_interval", "symbol"]
   schema     = file("${path.module}/schemas/klines.json")
 }

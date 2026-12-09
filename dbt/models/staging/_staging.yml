@@ -40,10 +40,10 @@ models:
   - name: stg_klines
     tests:
       - unique_combination:
-          columns: [interval, symbol, bucket_start]
+          columns: [candle_interval, symbol, bucket_start]
       - ohlc_consistent
     columns:
-      - name: interval
+      - name: candle_interval
         tests:
           - accepted_values:
               values: [1m, 1h, 1d]

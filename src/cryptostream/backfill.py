@@ -27,7 +27,7 @@ log = logging.getLogger(__name__)
 URL = "https://data-api.binance.vision/api/v3/klines"
 INTERVAL_MS = {"1m": 60_000, "1h": 3_600_000, "1d": 86_400_000}
 FIELDS = [
-    "data_source", "interval", "symbol", "open_time", "open", "high", "low", "close",
+    "data_source", "candle_interval", "symbol", "open_time", "open", "high", "low", "close",
     "volume", "quote_volume", "buy_volume", "trade_count", "loaded_at",
 ]  # fmt: skip
 
@@ -36,7 +36,7 @@ def parse_kline(row: list, symbol: str, interval: str, loaded_at: str) -> dict:
     """One Binance kline array -> one row for crypto_raw.klines."""
     return {
         "data_source": "binance_rest",
-        "interval": interval,
+        "candle_interval": interval,
         "symbol": symbol,
         "open_time": datetime.fromtimestamp(int(row[0]) / 1000, UTC).strftime("%Y-%m-%d %H:%M:%S"),
         "open": float(row[1]),

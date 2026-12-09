@@ -68,7 +68,7 @@ def main() -> None:
     # Historical exchange candles (same columns as the BigQuery backfill table).
     con.execute(
         """create or replace table crypto_raw.klines (
-            data_source varchar, interval varchar, symbol varchar, open_time timestamp,
+            data_source varchar, candle_interval varchar, symbol varchar, open_time timestamp,
             open double, high double, low double, close double, volume double, quote_volume double,
             buy_volume double, trade_count bigint, loaded_at timestamp)"""
     )

@@ -328,7 +328,9 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
         )
         st.caption(
             "Drag to go back in time, scroll or pinch to zoom. Zoom out and bars grow from seconds to minutes, "
-            f"hours and days. {len(d):,} bars loaded."
+            f"hours and days. {len(d):,} bars loaded. · Charts by "
+            "[TradingView Lightweight Charts™](https://www.tradingview.com/lightweight-charts/), "
+            "© 2025 [TradingView, Inc.](https://www.tradingview.com/)"
         )
 
     chart()

@@ -1,3 +1,172 @@
-# crypto-stream-pipeline
+# Real-time crypto market pipeline
 
-Real-time crypto market pipeline (work in progress).
+[![ci](https://github.com/JasonMa1811/crypto-stream-pipeline/actions/workflows/ci.yml/badge.svg)](https://github.com/JasonMa1811/crypto-stream-pipeline/actions/workflows/ci.yml)
+
+A streaming data pipeline that reads **every live trade** for five coins (BTC, ETH, SOL, BNB, XRP), turns them into
+**1-second price bars**, flags **sudden price spikes within seconds**, and lands everything in **BigQuery** for a
+**live dashboard**. Prices are also shown in **ringgit**, using Bank Negara Malaysia's daily USD/MYR rate.
+
+It runs on GCP for about **US$0–3 a month** (see [Cost](#cost)), and anyone can run the full pipeline locally in
+**demo mode with no cloud account or keys**.
+
+![Dashboard](docs/dashboard.png)
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Sources
+        B[Binance trade stream<br/>WebSocket, ~35 trades/s]
+        F[Bank Negara<br/>USD/MYR API, daily]
+    end
+    subgraph "Stream reader (Python, e2-micro VM)"
+        W[Event-time 1s windows<br/>+ watermark] --> D[Spike detector<br/>60s move > threshold]
+    end
+    B --> W
+    W -- 1s bars --> T1[(Pub/Sub<br/>crypto-bars-1s)]
+    D -- alerts --> T2[(Pub/Sub<br/>crypto-alerts)]
+    T1 -- BigQuery subscription --> R[(BigQuery<br/>crypto_raw)]
+    T2 -- BigQuery subscription --> R
+    T1 -. rejected rows .-> DL[(Dead-letter topic)]
+    F -- hourly GitHub Action --> R
+    R -- dbt, hourly --> M[(BigQuery<br/>crypto marts)]
+    R -- last 15 min --> S[Streamlit dashboard]
+    M --> S
+```
+
+| Step | What happens | Tech |
+|---|---|---|
+| Ingest | Keeps a WebSocket open to Binance's public trade stream; reconnects with backoff, restarts if the feed goes quiet | Python `asyncio`, `websockets` |
+| Stream processing | Groups trades into 1-second OHLCV bars by **event time**; a 2-second watermark lets slightly late trades land in the right bar; resent trades are dropped by trade id | `src/cryptostream/windowing.py` |
+| Real-time alerts | Compares each bar with the price 60 seconds earlier; raises an alert if the move is bigger than the threshold (with a cooldown) | `src/cryptostream/detector.py` |
+| Transport | Bars and alerts are published as JSON to Pub/Sub, batched for up to 1 second | Pub/Sub |
+| Load | Pub/Sub **BigQuery subscriptions** write messages straight into partitioned tables, with no extra code; bad messages go to a dead-letter topic | Pub/Sub → BigQuery |
+| Transform | dbt dedupes (Pub/Sub delivers at least once), builds 1-minute candles incrementally, daily summaries in USD and MYR, alert outcomes, and pipeline-health stats | dbt |
+| Serve | Live prices refresh every 15 seconds (shared cache, auto-pause after 20 minutes); history, alerts and health tabs read the dbt marts | Streamlit |
+| Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions | Terraform, GitHub Actions |
+
+## Run the demo (no keys needed)
+
+The demo replays a **real 30-minute recording** of Binance trades through the exact same stream code, writes to a
+local DuckDB file instead of BigQuery, then runs every dbt model and test on it.
+
+```bash
+git clone https://github.com/JasonMa1811/crypto-stream-pipeline && cd crypto-stream-pipeline
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+python demo/build_demo.py          # replay -> DuckDB -> dbt build (all tests)
+streamlit run dashboard/app.py     # opens the dashboard in demo mode
+```
+
+You can also watch the live stream in your terminal, no cloud needed:
+
+```bash
+PYTHONPATH=src python -m cryptostream --source binance --sink stdout
+```
+
+## Data model
+
+| Table | Grain | Notes |
+|---|---|---|
+| `crypto_raw.bars_1s` | symbol × second | Written by Pub/Sub. Hourly partitions, deleted after 60 days, clustered by symbol |
+| `crypto_raw.alerts` | alert | Written by Pub/Sub |
+| `crypto_raw.fx_usd_myr` | day | Bank Negara middle rate (average of buy and sell when the middle rate is missing) |
+| `crypto.stg_bars_1s` | symbol × second | Deduplicated; adds ingest delay |
+| `crypto.fct_bars_1m` | symbol × minute | Incremental merge; re-processes the last 3 hours to catch late rows |
+| `crypto.fct_daily_market` | symbol × day (Malaysia time) | Open/close, change, volatility, volume in USD and **MYR**, alert count, coverage |
+| `crypto.fct_spike_alerts` | alert | Did the move keep going or reverse in the next 15 minutes? |
+| `crypto.fct_pipeline_health` | symbol × hour | Coverage, p95 ingest delay, duplicates removed |
+| `crypto.dim_symbol` | symbol | From a dbt seed |
+
+## Data quality
+
+- **28 dbt tests**: uniqueness of each grain, OHLC sanity (`high` is the top, `low` the bottom), value ranges,
+  accepted values, relationships to `dim_symbol`, and FX rate bounds.
+- **Source freshness**: the hourly dbt job fails if no new bar has arrived in 60 minutes.
+- **Stalled-stream alert**: a Cloud Monitoring policy fires if Pub/Sub gets no messages for 10 minutes.
+- **Dead-letter topic**: rows BigQuery rejects are kept for 7 days instead of being lost.
+- **Pipeline-health mart**: coverage, ingest delay and duplicate counts per hour, shown on the dashboard.
+- **CI on every pull request**: lint (ruff), 26 unit tests, a full end-to-end demo build with all dbt tests, a
+  dashboard smoke test, `terraform validate`, and a Docker build that replays sample data.
+
+## Design decisions
+
+**Why process in the reader, not Dataflow?** Dataflow is the textbook choice, but its smallest always-on streaming job
+costs roughly US$50+ a month. At ~35 trades a second, one small Python process handles the load easily. The reader
+still does real stream processing (event-time windows, watermarks, dedupe, stateful alerts), and the windowing code
+is small and fully unit-tested. If volume grew 100x, the same logic would move to Dataflow or Flink.
+
+**Why 1-second bars instead of raw trades in BigQuery?** Sending every raw trade (~3 million a day) through
+Pub/Sub would be about 27 GB a month of publish plus delivery, well over the free 10 GB. 1-second bars are about
+8 GB a month (5 coins × 86,400 seconds × ~310 bytes, counted twice), keep all the price detail a dashboard needs,
+and make every dashboard query smaller.
+
+**Why a BigQuery subscription?** It writes Pub/Sub messages straight into BigQuery using the Storage Write API, with
+no consumer service to run or pay for. The trade-off is at-least-once delivery, which dbt handles with a dedupe step.
+
+**Why hourly partitions?** The live dashboard only reads the last 15 minutes. Hourly partitions keep each refresh to
+a few MB instead of scanning a whole day.
+
+**Why event time and a watermark?** Trades can arrive out of order or a little late. Grouping by the exchange's trade
+time (not arrival time) and waiting 2 seconds before closing a window makes every bar correct, and late trades are
+counted rather than silently put in the wrong bar.
+
+**Why a VM and not Cloud Run?** The reader keeps a WebSocket open 24/7. An always-on Cloud Run instance costs money,
+while one e2-micro VM is in GCP's free tier. The VM runs Container-Optimized OS and pulls the image on boot, so a
+deploy is just "push image, restart VM".
+
+**Why does the same dbt project run on DuckDB?** A few small macros (`first_by`, `last_by`, etc.) hide the dialect
+differences, so CI and the demo run every model and test locally without a cloud account.
+
+## Cost
+
+Estimated monthly usage against GCP's [free tier](https://cloud.google.com/free/docs/free-cloud-features):
+
+| Service | Usage | Free tier | Cost |
+|---|---|---|---|
+| Compute Engine e2-micro (us-central1) | 1 VM, 10 GB standard disk | 1 VM, 30 GB | $0 |
+| External IP for the VM | 1 address | not included | about $3 |
+| Pub/Sub | up to ~8 GB (publish + delivery) | 10 GB | $0 |
+| BigQuery storage | ~3 GB (60-day retention) | 10 GB | $0 |
+| BigQuery queries | dbt hourly + dashboard | 1 TB | $0 |
+| Artifact Registry | 3 images, ~150 MB | 0.5 GB | $0 |
+
+Every BigQuery query from dbt and the dashboard has a bytes-billed cap, so a bad query fails instead of costing money.
+
+## Go live on GCP
+
+You need a GCP project with billing turned on (usage stays in the free tier).
+
+1. Open [Cloud Shell](https://shell.cloud.google.com) and run (replace `YOUR_PROJECT_ID`):
+   ```bash
+   curl -sL https://raw.githubusercontent.com/JasonMa1811/crypto-stream-pipeline/main/scripts/setup_gcp.sh | bash -s -- YOUR_PROJECT_ID
+   ```
+2. Paste the two values it prints into **GitHub → Settings → Secrets → Actions**: `GCP_SA_KEY` and `GCP_PROJECT`.
+3. Run the **deploy** workflow (Actions tab → deploy → Run workflow). Terraform creates everything and the stream starts.
+4. Optional: deploy `dashboard/app.py` on [Streamlit Community Cloud](https://share.streamlit.io) and paste the second
+   block the script printed into the app's **Secrets**. Without secrets, the app runs in demo mode.
+
+## Repository layout
+
+```
+src/cryptostream/   stream reader: sources, windowing, spike detector, sinks, FX loader
+dbt/                dbt project (BigQuery in prod, DuckDB in demo/CI)
+dashboard/          Streamlit app (live from BigQuery or demo from DuckDB)
+infra/terraform/    Pub/Sub, BigQuery, VM, IAM, monitoring
+demo/               builds the no-keys demo
+data/sample/        real recorded trades and FX rates for the demo
+scripts/            one-time GCP setup, sample recorder
+tests/              unit and end-to-end tests
+```
+
+## Data sources
+
+- Trades: [Binance public market data](https://developers.binance.com/docs/binance-spot-api-docs/faqs/market_data_only) (no API key). Coinbase's public feed is a built-in fallback (`SOURCE=coinbase`).
+- FX: [Bank Negara Malaysia Open API](https://apikijangportal.bnm.gov.my/).
+- USDT is treated as US$1.
+
+Not financial advice. Built as a data engineering portfolio project.
+
+## License
+
+MIT

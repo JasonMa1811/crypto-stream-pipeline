@@ -1,0 +1,39 @@
+version: 2
+
+models:
+  - name: stg_bars_1s
+    description: Deduplicated 1-second bars.
+    tests:
+      - unique_combination:
+          columns: [source, symbol, window_start]
+      - ohlc_consistent
+    columns:
+      - name: symbol
+        tests:
+          - not_null
+          - relationships:
+              to: ref('symbols')
+              field: symbol
+      - name: volume
+        tests: [non_negative]
+      - name: trade_count
+        tests: [not_null]
+  - name: stg_alerts
+    columns:
+      - name: alert_id
+        tests: [unique, not_null]
+      - name: direction
+        tests:
+          - accepted_values:
+              values: [up, down]
+  - name: stg_fx_usd_myr
+    columns:
+      - name: rate_date
+        tests: [unique, not_null]
+      - name: myr_per_usd
+        description: Ringgit for one US dollar (Bank Negara middle rate).
+        tests:
+          - not_null
+          - between:
+              min_value: 2
+              max_value: 8

@@ -1,0 +1,6 @@
+symbol,base_asset,quote_asset,asset_name
+BTCUSDT,BTC,USDT,Bitcoin
+ETHUSDT,ETH,USDT,Ethereum
+SOLUSDT,SOL,USDT,Solana
+BNBUSDT,BNB,USDT,BNB
+XRPUSDT,XRP,USDT,XRP

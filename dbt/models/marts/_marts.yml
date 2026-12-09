@@ -1,0 +1,49 @@
+version: 2
+
+models:
+  - name: fct_bars_1m
+    description: 1-minute candles per coin (incremental, re-processes the last 3 hours each run).
+    tests:
+      - unique_combination:
+          columns: [source, symbol, minute_start]
+      - ohlc_consistent
+    columns:
+      - name: seconds_with_trades
+        tests:
+          - between: {min_value: 1, max_value: 60}
+      - name: buy_ratio
+        tests:
+          - between: {min_value: 0, max_value: 1}
+  - name: dim_symbol
+    columns:
+      - name: symbol
+        tests: [unique, not_null]
+  - name: fct_daily_market
+    description: Daily summary per coin in Malaysia time, in USD and MYR.
+    tests:
+      - unique_combination:
+          columns: [source, symbol, trade_date_myt]
+    columns:
+      - name: coverage_pct
+        tests:
+          - between: {min_value: 0, max_value: 100}
+      - name: myr_per_usd
+        tests: [not_null]
+  - name: fct_spike_alerts
+    columns:
+      - name: alert_id
+        tests: [unique, not_null]
+      - name: outcome
+        tests:
+          - accepted_values:
+              values: [kept going, reversed, not enough data]
+  - name: fct_pipeline_health
+    tests:
+      - unique_combination:
+          columns: [source, symbol, hour_start]
+    columns:
+      - name: coverage_pct
+        tests:
+          - between: {min_value: 0, max_value: 100}
+      - name: duplicate_rows
+        tests: [non_negative]

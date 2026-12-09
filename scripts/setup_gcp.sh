@@ -57,17 +57,18 @@ cat <<MSG
 Done. Two things to paste:
 
 1) GitHub: https://github.com/JasonMa1811/crypto-stream-pipeline/settings/secrets/actions
-   New repository secret  GCP_SA_KEY   = everything between the lines below
-   New repository secret  GCP_PROJECT  = $PROJECT
+   New repository secret  GCP_SA_KEY   = all the lines between the dashes below
+   New repository secret  GCP_PROJECT  = $PROJECT   (optional: taken from the key if missing)
 ------------------------------------------------------------------
-$(cat /tmp/deployer.json)
+$(base64 -w 60 /tmp/deployer.json)
 ------------------------------------------------------------------
 
-2) Streamlit (Settings > Secrets of your app), paste this block:
+2) Streamlit (Create app > Advanced settings > Secrets), paste this block:
 ------------------------------------------------------------------
 gcp_project = "$PROJECT"
-[gcp_service_account]
-$(python3 -c 'import json;d=json.load(open("/tmp/dashboard.json"));print("\n".join(f"{k} = {json.dumps(v)}" for k,v in d.items()))')
+gcp_key_b64 = '''
+$(base64 -w 60 /tmp/dashboard.json)
+'''
 ------------------------------------------------------------------
 MSG
 rm -f /tmp/deployer.json /tmp/dashboard.json

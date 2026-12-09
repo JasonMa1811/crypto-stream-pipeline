@@ -25,6 +25,11 @@ models:
           columns: [source, symbol, trade_date_myt]
     columns:
       - name: coverage_pct
+        description: Share of minutes with trades, out of the minutes the stream was running that day.
+        tests:
+          - between: {min_value: 0, max_value: 100}
+      - name: stream_uptime_pct
+        description: Share of the day the stream was running (first to last bar).
         tests:
           - between: {min_value: 0, max_value: 100}
       - name: myr_per_usd
@@ -43,6 +48,11 @@ models:
           columns: [source, symbol, hour_start]
     columns:
       - name: coverage_pct
+        description: Share of seconds with trades, out of the seconds the stream was running in that hour.
+        tests:
+          - between: {min_value: 0, max_value: 100}
+      - name: stream_uptime_pct
+        description: Share of the hour the stream was running.
         tests:
           - between: {min_value: 0, max_value: 100}
       - name: duplicate_rows

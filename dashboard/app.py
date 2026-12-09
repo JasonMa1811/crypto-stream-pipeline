@@ -118,6 +118,18 @@ def now_cursor() -> datetime:
     return (lo + WINDOW + timedelta(seconds=played)).replace(microsecond=0)
 
 
+def with_gaps(d: pd.DataFrame, max_gap_s: int = 30) -> pd.DataFrame:
+    """Insert an empty point where data is missing for over 30s, so the chart shows a break, not a straight line."""
+    if len(d) < 2:
+        return d
+    d = d.sort_values("window_start")
+    gap_starts = d.window_start[d.window_start.diff().dt.total_seconds() > max_gap_s]
+    if gap_starts.empty:
+        return d
+    breaks = pd.DataFrame({"window_start": gap_starts - pd.Timedelta(seconds=1), "close": float("nan")})
+    return pd.concat([d, breaks]).sort_values("window_start")
+
+
 def price_fmt(x: float) -> str:
     return f"{x:,.2f}" if x >= 1 else f"{x:,.4f}"
 
@@ -172,8 +184,10 @@ with tab_live:
                 col.caption(f"RM {price_fmt(last * myr)}")
         cols[-1].metric("Data delay", f"{max(lag, 0):.0f}s", help="Time since the newest 1-second bar.")
 
-        d = df[df.symbol == symbol]
-        fig = go.Figure(go.Scatter(x=d.window_start, y=d.close, mode="lines", line={"width": 1.5}, name="Price"))
+        d = with_gaps(df[df.symbol == symbol])
+        fig = go.Figure(
+            go.Scatter(x=d.window_start, y=d.close, mode="lines", line={"width": 1.5}, name="Price", connectgaps=False)
+        )
         a = alerts(end)
         a = a[(a.symbol == symbol) & (a.alert_at > end - WINDOW)]
         if not a.empty:
@@ -230,6 +244,7 @@ with tab_history:
                 "volatility_pct",
                 "spike_alerts",
                 "coverage_pct",
+                "stream_uptime_pct",
             ]
         ].rename(
             columns={
@@ -242,6 +257,7 @@ with tab_history:
                 "volatility_pct": "Volatility %",
                 "spike_alerts": "Alerts",
                 "coverage_pct": "Data coverage %",
+                "stream_uptime_pct": "Stream uptime %",
             }
         )
         st.dataframe(
@@ -255,6 +271,7 @@ with tab_history:
                 "Volume (RM)": st.column_config.NumberColumn(format="%.0f"),
                 "Volatility %": st.column_config.NumberColumn(format="%.2f"),
                 "Data coverage %": st.column_config.NumberColumn(format="%.1f"),
+                "Stream uptime %": st.column_config.NumberColumn(format="%.1f"),
             },
         )
         if not live:
@@ -288,14 +305,19 @@ with tab_alerts:
 
 with tab_health:
     st.markdown(
-        "How healthy is the stream itself? **Coverage** is the share of seconds with at least one trade, "
-        "**ingest delay** is the time from the trade window closing to the row landing in the warehouse, and "
-        "**duplicates** are messages Pub/Sub delivered twice (removed in dbt)."
+        "How healthy is the stream itself? **Uptime** is how much of each hour the stream was running. "
+        "**Coverage** is the share of those running seconds that had at least one trade (quiet coins like XRP "
+        "naturally have some seconds with no trades). **Ingest delay** is the time from a 1-second window "
+        "closing to its row landing in BigQuery, and **duplicates** are messages Pub/Sub delivered twice "
+        "(removed in dbt). Updated hourly by dbt."
     )
     h = health()
     if not h.empty:
-        c1, c2, c3 = st.columns(3)
-        c1.metric("Avg coverage", f"{h.coverage_pct.mean():.1f}%")
-        c2.metric("p95 ingest delay", f"{h.p95_ingest_lag_seconds.median():.1f}s")
-        c3.metric("Duplicate rows removed", f"{int(h.duplicate_rows.sum()):,}")
+        c1, c2, c3, c4 = st.columns(4)
+        latest = h[h.hour_start == h.hour_start.max()]
+        c1.metric("Stream uptime (latest hour)", f"{latest.stream_uptime_pct.max():.0f}%")
+        btc = h[h.symbol == "BTCUSDT"]
+        c2.metric("Bitcoin coverage", f"{btc.coverage_pct.mean():.1f}%" if not btc.empty else "–")
+        c3.metric("p95 ingest delay", f"{h.p95_ingest_lag_seconds.median():.1f}s")
+        c4.metric("Duplicate rows removed", f"{int(h.duplicate_rows.sum()):,}")
         st.dataframe(h, hide_index=True, use_container_width=True)

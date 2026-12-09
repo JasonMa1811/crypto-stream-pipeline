@@ -85,7 +85,9 @@ PYTHONPATH=src python -m cryptostream --source binance --sink stdout
 - **Source freshness**: the hourly dbt job fails if no new bar has arrived in 60 minutes.
 - **Stalled-stream alert**: a Cloud Monitoring policy fires if Pub/Sub gets no messages for 10 minutes.
 - **Dead-letter topic**: rows BigQuery rejects are kept for 7 days instead of being lost.
-- **Pipeline-health mart**: coverage, ingest delay and duplicate counts per hour, shown on the dashboard.
+- **Pipeline-health mart**: stream uptime, coverage (seconds with trades out of the seconds the stream was running),
+  ingest delay and duplicate counts per hour, shown on the dashboard. A deploy restarts the reader VM, which shows up
+  as a 1–2 minute gap; the live chart draws gaps as breaks instead of joining them with a straight line.
 - **CI on every pull request**: lint (ruff), 26 unit tests, a full end-to-end demo build with all dbt tests, a
   dashboard smoke test, `terraform validate`, and a Docker build that replays sample data.
 

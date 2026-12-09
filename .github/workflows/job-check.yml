@@ -1,0 +1,26 @@
+name: job-check
+on:
+  push:
+    branches: [claude/project-thread-9c54jz]
+    paths: [".github/workflows/job-check.yml"]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/gcp-login
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Press the alarm clock's button, as Cloud Scheduler will every hour
+        run: |
+          gcloud scheduler jobs list --location us-central1
+          gcloud scheduler jobs run crypto-hourly --location us-central1
+          sleep 20
+          for i in $(seq 1 40); do
+            S=$(gcloud run jobs executions list --job crypto-dbt-hourly --region us-central1 --limit 1 --format 'value(status.conditions[0].type,status.conditions[0].status)')
+            echo "$S"; case "$S" in *Completed*True*|*Completed*False*) break;; esac; sleep 15
+          done
+          gcloud run jobs executions list --job crypto-dbt-hourly --region us-central1 --limit 3
+          gcloud logging read 'resource.type="cloud_run_job" AND resource.labels.job_name="crypto-dbt-hourly"' --limit 60 --format 'value(textPayload)' --freshness 30m | tac | tail -40

@@ -203,8 +203,8 @@ def load_bars(symbol: str, bar_s: int, start: datetime, end: datetime) -> pd.Dat
         return d
     hist = candles(table, symbol, bar_s, start, end)
     last = latest_bucket(table, symbol)
-    if end > datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=3) or not live:
-        tail_from = max(last, end - timedelta(hours=3)) if last else end - timedelta(hours=3)
+    if end > datetime.now(UTC).replace(tzinfo=None) - timedelta(hours=24) or not live:
+        tail_from = max(last, end - timedelta(hours=24)) if last else end - timedelta(hours=24)
         tail = candles("raw", symbol, bar_s, max(tail_from, start), end)
         if not hist.empty and not tail.empty:
             tail = tail[tail.t > hist.t.max()]
@@ -270,6 +270,7 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             v["from"] = datetime.fromtimestamp(ev["from"], UTC).replace(tzinfo=None)
             v["to"] = min(datetime.fromtimestamp(ev["to"], UTC).replace(tzinfo=None), now)
             v["follow"] = v["to"] >= now - timedelta(seconds=3 * pick_bar((v["to"] - v["from"]).total_seconds()))
+            v["custom"] = True
 
         width = max((v["to"] - v["from"]).total_seconds(), 60)
         bar = pick_bar(width)
@@ -306,7 +307,12 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             and load_from > EARLIEST
             and (d.t.min() - pd.Timestamp(load_from)).total_seconds() < 0.25 * (load_to - load_from).total_seconds()
         )
-        label = f"**{COINS[symbol]}** · {bar_label(bar)} bars · times in MYT (UTC+8)"
+        myt = timedelta(hours=8)
+        fmt = "%d %b %H:%M" if width < 3 * 86400 else "%d %b %Y"
+        shown = f"{(v['from'] + myt):{fmt}} → {(v['to'] + myt):{fmt}}"
+        label = f"**{COINS[symbol]}** · {bar_label(bar)} bars · {shown} MYT"
+        if v.get("custom"):
+            label += " · *your own zoom: click a range button to reset*"
         if coarse_before is not None:
             label += " · 1-minute bars further back (second-level data only exists since the stream started)"
         st.markdown(label)

@@ -20,11 +20,13 @@
   #legend { position: absolute; top: 4px; left: 8px; z-index: 5; font-size: 13px; color: var(--text); pointer-events: none;
             background: var(--legend-bg); padding: 2px 6px; border-radius: 4px; white-space: nowrap; }
   #legend b { font-weight: 600; } #legend .up { color: #26a69a; } #legend .down { color: #ef5350; } #legend .k { color: var(--muted); }
+  #hint { position: absolute; top: 40%; left: 50%; transform: translateX(-50%); z-index: 6; display: none;
+          background: rgba(0,0,0,0.65); color: #fff; padding: 6px 12px; border-radius: 6px; font-size: 13px; pointer-events: none; }
   #volLabel { position: absolute; left: 8px; z-index: 5; font-size: 11px; color: var(--muted); pointer-events: none; }
 </style>
 </head>
 <body>
-<div id="chart"><div id="legend"></div><div id="loading">loading…</div><div id="volLabel">Volume (USD)</div></div>
+<div id="chart"><div id="legend"></div><div id="loading">loading…</div><div id="volLabel">Volume (USD)</div><div id="hint">Click the chart first to zoom with the mouse wheel</div></div>
 <script src="lightweight-charts.standalone.production.js"></script>
 <script>
 (function () {
@@ -32,6 +34,7 @@
   const el = document.getElementById("chart");
   const loading = document.getElementById("loading");
   const legend = document.getElementById("legend");
+  const hint = document.getElementById("hint");
   const volLabel = document.getElementById("volLabel");
   const pad = (n) => String(n).padStart(2, "0");
   const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -62,7 +65,21 @@
   let programmatic = 0;    // >0 while we move the view ourselves, so we don't report it back
   let debounce = null;
   let userActive = false;  // only react to moves the user made (not resizes or our own view changes)
-  ["wheel", "mousedown", "touchstart"].forEach((ev) => el.addEventListener(ev, () => { userActive = true; }, { passive: true }));
+  // Mouse-wheel zoom only after a click on the chart, so scrolling down the page doesn't zoom it by
+  // accident. Leaving the chart turns it off again. Drag and pinch always work.
+  let wheelOn = false;
+  function setWheel(on) {
+    wheelOn = on;
+    if (chart) chart.applyOptions({ handleScale: { mouseWheel: on }, handleScroll: { mouseWheel: on } });
+    hint.style.display = "none";
+  }
+  ["mousedown", "touchstart"].forEach((ev) => el.addEventListener(ev, () => { userActive = true; if (ev === "mousedown") setWheel(true); }, { passive: true }));
+  el.addEventListener("mouseleave", () => setWheel(false));
+  el.addEventListener("wheel", () => {
+    if (wheelOn) { userActive = true; return; }
+    hint.style.display = "block";
+    clearTimeout(hint._t); hint._t = setTimeout(() => { hint.style.display = "none"; }, 1500);
+  }, { passive: true });
 
   // Colours for Streamlit's light and dark themes.
   const THEMES = {
@@ -97,6 +114,8 @@
       timeScale: { borderVisible: false, timeVisible: true, secondsVisible: true, rightOffset: 3,
                    shiftVisibleRangeOnNewBar: false },
       crosshair: { mode: L.CrosshairMode.Normal },
+      handleScale: { mouseWheel: false },
+      handleScroll: { mouseWheel: false },
       localization: { locale: "en-US", timeFormatter: (t) => fmtTime(t, args.bar || 60) },
     });
     const priceFormat = { type: "custom", formatter: fmtPrice, minMove: 0.0001 };

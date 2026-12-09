@@ -48,5 +48,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: docker build -t reader .
+      - name: Jobs image builds and dbt parses the project
+        run: |
+          docker build -f Dockerfile.jobs -t jobs .
+          docker run --rm --entrypoint dbt -e GCP_PROJECT=ci jobs parse --project-dir dbt --profiles-dir dbt
       - name: Reader starts and parses a replay
         run: docker run --rm -e SOURCE=replay -e SINK=stdout -e REPLAY_FILE=/data/s.jsonl.gz -v $PWD/data/sample/binance_aggtrades.jsonl.gz:/data/s.jsonl.gz:ro reader | head -3

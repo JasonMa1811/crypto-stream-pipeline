@@ -32,8 +32,10 @@ flowchart LR
     T1 -- BigQuery subscription --> R[(BigQuery<br/>crypto_raw)]
     T2 -- BigQuery subscription --> R
     T1 -. rejected rows .-> DL[(Dead-letter topic)]
-    F -- hourly GitHub Action --> R
-    R -- dbt, hourly --> M[(BigQuery<br/>crypto marts)]
+    CS[Cloud Scheduler] -- "37 * * * *" --> J[Cloud Run Job<br/>dbt + FX loader]
+    F --> J
+    J -- dbt, hourly --> M[(BigQuery<br/>crypto marts)]
+    R --> J
     R -- last 15 min --> S[Streamlit dashboard]
     M --> S
 ```
@@ -48,7 +50,8 @@ flowchart LR
 | Transform | dbt dedupes (Pub/Sub delivers at least once), builds 1-minute candles incrementally, daily summaries in USD and MYR, alert outcomes, and pipeline-health stats | dbt |
 | History | A scrollable chart (TradingView Lightweight Charts in a small Streamlit component). When you drag or zoom, it asks Python for that time window; Python picks the bar size that keeps under 900 bars on screen and reads it from the cheapest table: raw 1-second bars for seconds, dbt candle tables for minutes, hours and days. Range buttons are shortcuts. Older history is backfilled from Binance's public candle API | Streamlit, Lightweight Charts, dbt |
 | Serve | Live prices refresh every 15 seconds (shared cache, auto-pause after 20 minutes); history, alerts and health tabs read the dbt marts | Streamlit |
-| Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions | Terraform, GitHub Actions |
+| Orchestration | Cloud Scheduler starts two Cloud Run Jobs: dbt every hour, and a daily top-up of official 1-minute candles. Each job runs as its own service account that can only touch the two crypto datasets | Cloud Scheduler, Cloud Run Jobs |
+| Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions with a keyless login | Terraform, GitHub Actions |
 
 ## Run the demo (no keys needed)
 
@@ -139,6 +142,11 @@ from GitHub, and Google swaps it for a login that lasts one hour, only for this 
 ([Workload Identity Federation](docs/keyless-login.md)). Only the Streamlit dashboard still has a key, because
 Streamlit Community Cloud can't do this, and that account can only read data.
 
+**Why Cloud Scheduler instead of a GitHub Actions cron?** GitHub's scheduled workflows are best-effort: they can
+start late or be skipped, and for this repo they never fired at all. Cloud Scheduler is built to fire on time, and
+it retries. The job runs inside GCP, so no login has to be passed in. GitHub keeps the dbt and backfill workflows
+as manual buttons. How it fits together: [docs/scheduling.md](docs/scheduling.md).
+
 **Why does the same dbt project run on DuckDB?** A few small macros (`first_by`, `last_by`, etc.) hide the dialect
 differences, so CI and the demo run every model and test locally without a cloud account.
 
@@ -153,7 +161,9 @@ Estimated monthly usage against GCP's [free tier](https://cloud.google.com/free/
 | Pub/Sub | up to ~8 GB (publish + delivery) | 10 GB | $0 |
 | BigQuery storage | ~3 GB (60-day retention) | 10 GB | $0 |
 | BigQuery queries | dbt hourly + dashboard | 1 TB | $0 |
-| Artifact Registry | 3 images, ~150 MB | 0.5 GB | $0 |
+| Cloud Run Jobs | ~720 hourly + 30 daily runs, ~2 min each at 1 vCPU | 180,000 vCPU-s, 360,000 GiB-s | $0 |
+| Cloud Scheduler | 2 jobs | 3 jobs | $0 |
+| Artifact Registry | 2 versions each of 2 images, ~0.4–0.6 GB | 0.5 GB | $0 to a few cents |
 
 Every BigQuery query from dbt and the dashboard has a bytes-billed cap, so a bad query fails instead of costing money.
 

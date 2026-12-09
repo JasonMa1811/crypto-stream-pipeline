@@ -1,3 +1,9 @@
 *
 !src/
 !requirements-reader.txt
+!requirements-jobs.txt
+!dbt/
+!scripts/jobs/
+dbt/target/
+dbt/logs/
+**/__pycache__/

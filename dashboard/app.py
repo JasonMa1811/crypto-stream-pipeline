@@ -490,7 +490,7 @@ with tab_health:
         if live and age > timedelta(hours=2):
             st.warning(
                 f"These tables were last rebuilt at {when} MYT, {age.total_seconds() / 3600:.0f} hours ago. "
-                "The hourly dbt job may have stopped: check the dbt workflow in GitHub Actions."
+                "The hourly dbt job may have stopped: see docs/scheduling.md (When it breaks)."
             )
         else:
             st.caption(f"Last rebuilt by dbt at {when} MYT.")

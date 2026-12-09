@@ -1,9 +1,22 @@
 name: deploy
-# Builds the stream reader image, applies Terraform, and restarts the VM on the new image.
+# Builds the two images (stream reader, scheduled jobs), applies Terraform, and restarts the VM
+# only when the reader image changed.
+#
+# Image tags come from the last commit that touched each image's files, so a dbt-only change
+# rebuilds the jobs image but leaves the reader (and the live stream) alone.
 on:
   push:
     branches: [main]
-    paths: ["src/**", "infra/**", "Dockerfile", "requirements-reader.txt", ".github/workflows/deploy.yml"]
+    paths:
+      - "src/**"
+      - "dbt/**"
+      - "infra/**"
+      - "scripts/jobs/**"
+      - "Dockerfile"
+      - "Dockerfile.jobs"
+      - "requirements-reader.txt"
+      - "requirements-jobs.txt"
+      - ".github/workflows/deploy.yml"
   workflow_dispatch:
 
 concurrency: deploy
@@ -17,6 +30,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # full history, to find the last commit that touched each image
       - name: Sign in to GCP (keyless, see docs/keyless-login.md)
         uses: ./.github/actions/gcp-login
       - uses: google-github-actions/setup-gcloud@v2
@@ -24,26 +39,34 @@ jobs:
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
-      - name: Terraform apply (infrastructure first, so the registry exists)
+      - name: Work out image tags
+        run: |
+          REG="us-central1-docker.pkg.dev/${GCP_PROJECT}/crypto-stream"
+          READER_TAG=$(git log -1 --format=%h --abbrev=12 -- src Dockerfile requirements-reader.txt)
+          JOBS_TAG=$(git log -1 --format=%h --abbrev=12 -- src dbt scripts/jobs Dockerfile.jobs requirements-jobs.txt)
+          echo "IMAGE=${REG}/reader:${READER_TAG}" >> "$GITHUB_ENV"
+          echo "JOBS_IMAGE=${REG}/jobs:${JOBS_TAG}" >> "$GITHUB_ENV"
+          echo "TF_VARS=-var=project_id=${GCP_PROJECT} -var=image=${REG}/reader:${READER_TAG} -var=jobs_image=${REG}/jobs:${JOBS_TAG} -var=dashboard_sa_email=crypto-dashboard@${GCP_PROJECT}.iam.gserviceaccount.com" >> "$GITHUB_ENV"
+      - name: Terraform apply (registry and deploy permissions first)
         working-directory: infra/terraform
         run: |
-          IMAGE="us-central1-docker.pkg.dev/${GCP_PROJECT}/crypto-stream/reader:${GITHUB_SHA::12}"
           terraform init -input=false -backend-config="bucket=${GCP_PROJECT}-tfstate"
-          terraform apply -input=false -auto-approve \
-            -var="project_id=${GCP_PROJECT}" -var="image=${IMAGE}" \
-            -var="dashboard_sa_email=crypto-dashboard@${GCP_PROJECT}.iam.gserviceaccount.com" \
-            -target=google_artifact_registry_repository.images
-          echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
-      - name: Build and push image
+          terraform apply -input=false -auto-approve $TF_VARS \
+            -target=google_artifact_registry_repository.images -target=google_project_iam_member.deployer_jobs
+      - name: Build and push images (skips any that already exist)
         run: |
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
-          docker build -t "$IMAGE" .
-          docker push "$IMAGE"
+          READER_NEW=false
+          if ! gcloud artifacts docker images describe "$IMAGE" >/dev/null 2>&1; then
+            docker build -t "$IMAGE" . && docker push "$IMAGE" && READER_NEW=true
+          fi
+          if ! gcloud artifacts docker images describe "$JOBS_IMAGE" >/dev/null 2>&1; then
+            docker build -f Dockerfile.jobs -t "$JOBS_IMAGE" . && docker push "$JOBS_IMAGE"
+          fi
+          echo "READER_NEW=${READER_NEW}" >> "$GITHUB_ENV"
       - name: Terraform apply (everything)
         working-directory: infra/terraform
-        run: |
-          terraform apply -input=false -auto-approve \
-            -var="project_id=${GCP_PROJECT}" -var="image=${IMAGE}" \
-            -var="dashboard_sa_email=crypto-dashboard@${GCP_PROJECT}.iam.gserviceaccount.com"
-      - name: Restart the reader on the new image
+        run: terraform apply -input=false -auto-approve $TF_VARS
+      - name: Restart the reader on the new image (only if it changed)
+        if: env.READER_NEW == 'true'
         run: gcloud compute instances reset crypto-stream-reader --zone us-central1-a --quiet

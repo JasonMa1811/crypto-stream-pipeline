@@ -47,3 +47,8 @@ variable "dashboard_sa_email" {
   type        = string
   default     = ""
 }
+
+variable "jobs_image" {
+  description = "Container image for the scheduled Cloud Run Jobs (dbt + loaders), built from Dockerfile.jobs"
+  type        = string
+}

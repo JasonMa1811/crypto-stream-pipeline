@@ -1,10 +1,9 @@
 name: backfill
-# Loads historical candles from Binance's public REST API into crypto_raw.klines, then rebuilds the
-# candle tables. Daily it re-loads the last 2 days of 1-minute candles, which fills any minutes the
-# live stream missed (for example during a deploy restart).
+# MANUAL: loads historical candles from Binance's public REST API into crypto_raw.klines, then
+# rebuilds the candle tables. Use it for the big first load or to reload a longer period.
+# The small daily top-up (last 2 days of 1-minute candles) runs on Google Cloud instead:
+# Cloud Scheduler -> Cloud Run Job crypto-backfill-daily (docs/scheduling.md).
 on:
-  schedule:
-    - cron: "23 2 * * *"
   workflow_dispatch:
     inputs:
       days_1m:
@@ -39,9 +38,9 @@ jobs:
         uses: ./.github/actions/gcp-login
       - name: Load candles
         env:
-          DAYS_1M: ${{ inputs.days_1m || '2' }}
-          DAYS_1H: ${{ inputs.days_1h || '0' }}
-          DAYS_1D: ${{ inputs.days_1d || '0' }}
+          DAYS_1M: ${{ inputs.days_1m }}
+          DAYS_1H: ${{ inputs.days_1h }}
+          DAYS_1D: ${{ inputs.days_1d }}
         run: |
           export PYTHONPATH=src
           [ "$DAYS_1M" != "0" ] && python -m cryptostream.backfill --interval 1m --days "$DAYS_1M" --bigquery
@@ -51,5 +50,4 @@ jobs:
       - name: Rebuild candle tables
         run: |
           # A manual backfill can reach far back, so rebuild the candle tables fully (they are small).
-          FLAG=""; [ "${{ github.event_name }}" = "workflow_dispatch" ] && FLAG="--full-refresh"
-          dbt build --project-dir dbt --profiles-dir dbt -s stg_klines+ $FLAG
+          dbt build --project-dir dbt --profiles-dir dbt -s stg_klines+ --full-refresh

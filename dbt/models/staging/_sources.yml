@@ -18,5 +18,9 @@ sources:
             tests: [not_null]
       - name: alerts
         description: Spike alerts raised by the stream reader in real time.
+      - name: klines
+        description: >
+          Historical candles from Binance's public REST API (1m, 1h, 1d), loaded by the backfill
+          workflow. Kept separate from the live stream (data_source = binance_rest).
       - name: fx_usd_myr
         description: Daily USD/MYR rate from Bank Negara Malaysia, loaded by a daily batch job.

@@ -319,3 +319,18 @@ resource "google_monitoring_alert_policy" "stream_stalled" {
   }
   depends_on = [google_project_service.services]
 }
+
+# ---------------- Historical candles (backfill) ----------------
+
+resource "google_bigquery_table" "klines" {
+  dataset_id          = google_bigquery_dataset.raw.dataset_id
+  table_id            = "klines"
+  deletion_protection = false
+  description         = "Historical candles from Binance's public REST API, loaded by the backfill workflow. Never expires."
+  time_partitioning {
+    type  = "MONTH"
+    field = "open_time"
+  }
+  clustering = ["candle_interval", "symbol"]
+  schema     = file("${path.module}/schemas/klines.json")
+}

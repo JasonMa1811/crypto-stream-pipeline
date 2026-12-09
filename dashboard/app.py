@@ -17,6 +17,7 @@ from pathlib import Path
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from plotly.subplots import make_subplots
 
 sys.path.insert(0, str(Path(__file__).parent))
 from warehouse import DEMO_DB, ROOT, BigQueryBackend, DuckDBBackend  # noqa: E402
@@ -78,11 +79,6 @@ def alerts(end):
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def minute_bars(symbol, start, end):
-    return backend.minute_bars(symbol, start, end)
-
-
-@st.cache_data(ttl=300, show_spinner=False)
 def daily():
     return backend.daily()
 
@@ -118,20 +114,155 @@ def now_cursor() -> datetime:
     return (lo + WINDOW + timedelta(seconds=played)).replace(microsecond=0)
 
 
-def with_gaps(d: pd.DataFrame, max_gap_s: int = 30) -> pd.DataFrame:
-    """Insert an empty point where data is missing for over 30s, so the chart shows a break, not a straight line."""
-    if len(d) < 2:
-        return d
-    d = d.sort_values("window_start")
-    gap_starts = d.window_start[d.window_start.diff().dt.total_seconds() > max_gap_s]
-    if gap_starts.empty:
-        return d
-    breaks = pd.DataFrame({"window_start": gap_starts - pd.Timedelta(seconds=1), "close": float("nan")})
-    return pd.concat([d, breaks]).sort_values("window_start")
-
-
 def price_fmt(x: float) -> str:
     return f"{x:,.2f}" if x >= 1 else f"{x:,.4f}"
+
+
+# Range -> (how far back, which table, bar size in seconds). Short ranges read raw 1-second bars;
+# longer ones read dbt candle tables, which never expire, so every query stays small.
+RANGES = {
+    "15m": (timedelta(minutes=15), "raw", 1),
+    "1H": (timedelta(hours=1), "raw", 5),
+    "6H": (timedelta(hours=6), "fct_candles_1m", 60),
+    "1D": (timedelta(days=1), "fct_candles_1m", 300),
+    "5D": (timedelta(days=5), "fct_candles_1m", 900),
+    "1W": (timedelta(days=7), "fct_candles_1h", 3600),
+    "1M": (timedelta(days=30), "fct_candles_1h", 4 * 3600),
+    "3M": (timedelta(days=90), "fct_candles_1d", 86400),
+    "1Y": (timedelta(days=365), "fct_candles_1d", 86400),
+    "All": (None, "fct_candles_1d", 7 * 86400),
+}
+LIVE_RANGES = {"15m", "1H"}  # these auto-refresh; longer ranges change too slowly to need it
+
+
+def bar_label(seconds: int) -> str:
+    if seconds < 60:
+        return f"{seconds}-second"
+    if seconds < 3600:
+        return f"{seconds // 60}-minute"
+    if seconds < 86400:
+        return f"{seconds // 3600}-hour"
+    return "daily" if seconds == 86400 else "weekly"
+
+
+@st.cache_data(ttl=LIVE_REFRESH_S, show_spinner=False)
+def candles(table, symbol, bucket_s, start, end):
+    return backend.candles(table, symbol, bucket_s, start, end)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def latest_bucket(table, symbol):
+    return backend.latest_bucket(table, symbol)
+
+
+def price_history(symbol: str, rng: str, end: datetime) -> pd.DataFrame:
+    """Candles for a range. dbt tables refresh hourly, so the newest part comes from raw bars."""
+    span, table, bucket_s = RANGES[rng]
+    start = end - span if span else None
+    if table == "raw":
+        return candles("raw", symbol, bucket_s, start, end)
+    hist = candles(table, symbol, bucket_s, start, end)
+    last = latest_bucket(table, symbol)
+    tail_from = max(last, end - timedelta(hours=3)) if last else end - timedelta(hours=3)
+    tail = candles("raw", symbol, bucket_s, tail_from, end)
+    if not hist.empty and not tail.empty:
+        tail = tail[tail.t > hist.t.max()]
+    return pd.concat([hist, tail], ignore_index=True)
+
+
+def add_gaps(d: pd.DataFrame, bucket_s: int) -> pd.DataFrame:
+    """Insert empty points where data is missing, so lines show a break instead of a straight join."""
+    if len(d) < 2:
+        return d
+    gap = d.t.diff().dt.total_seconds() > max(30, 3 * bucket_s)
+    if not gap.any():
+        return d
+    breaks = pd.DataFrame({"t": d.t[gap] - pd.Timedelta(seconds=bucket_s)})
+    return pd.concat([d, breaks], ignore_index=True).sort_values("t")
+
+
+def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None:
+    rng = st.segmented_control("Range", list(RANGES), default=default_range, key=f"range_{key}") or default_range
+    span, table, bucket_s = RANGES[rng]
+    refresh = rng in LIVE_RANGES and not paused
+
+    @st.fragment(run_every=(LIVE_REFRESH_S if live else 3) if refresh else None)
+    def chart() -> None:
+        if rng in LIVE_RANGES:
+            end = now_cursor()
+        else:  # history ranges end now, rounded to 5 minutes so the query cache is shared
+            t = int(time.time()) // 300 * 300
+            end = datetime.fromtimestamp(t, UTC).replace(tzinfo=None)
+        d = price_history(symbol, rng, end)
+        if d.empty:
+            st.info(f"No data for {COINS[symbol]} in this range yet.")
+            return
+        fig = make_subplots(rows=2, cols=1, shared_xaxes=True, row_heights=[0.78, 0.22], vertical_spacing=0.03)
+        if bucket_s < 60:
+            g = add_gaps(d, bucket_s)
+            fig.add_trace(
+                go.Scatter(x=g.t, y=g.close, mode="lines", line={"width": 1.5}, name="Price", connectgaps=False),
+                row=1,
+                col=1,
+            )
+        else:
+            fig.add_trace(
+                go.Candlestick(x=d.t, open=d.open, high=d.high, low=d.low, close=d.close, name="Price"),
+                row=1,
+                col=1,
+            )
+        up = d.close >= d.open
+        fig.add_trace(
+            go.Bar(
+                x=d.t, y=d.quote_volume, name="Volume (USD)", marker_color=["#26a69a" if u else "#ef5350" for u in up]
+            ),
+            row=2,
+            col=1,
+        )
+        if span is not None and span <= timedelta(days=1):
+            a = alerts(end)
+            a = a[(a.symbol == symbol) & (a.alert_at > end - span)]
+            if not a.empty:
+                fig.add_trace(
+                    go.Scatter(
+                        x=a.alert_at,
+                        y=a.price,
+                        mode="markers",
+                        name="Spike alert",
+                        marker={
+                            "size": 13,
+                            "symbol": ["triangle-up" if x == "up" else "triangle-down" for x in a.direction],
+                            "color": ["#2ca02c" if x == "up" else "#d62728" for x in a.direction],
+                        },
+                        hovertext=[
+                            f"Spike {x} {p:+.2f}% in 60s" for x, p in zip(a["direction"], a["pct_change"], strict=True)
+                        ],
+                    ),
+                    row=1,
+                    col=1,
+                )
+        fig.update_layout(
+            height=480,
+            margin={"l": 10, "r": 10, "t": 40, "b": 10},
+            title=f"{COINS[symbol]} · {bar_label(bucket_s)} bars · {rng} (USD)",
+            showlegend=False,
+            dragmode="pan",
+            xaxis_rangeslider_visible=False,
+            uirevision=f"{key}-{symbol}-{rng}",  # keep the user's zoom when the chart refreshes
+        )
+        fig.update_yaxes(title_text="Volume", row=2, col=1)
+        st.plotly_chart(
+            fig,
+            use_container_width=True,
+            key=f"chart_{key}",
+            config={"scrollZoom": True, "displaylogo": False, "modeBarButtonsToRemove": ["lasso2d", "select2d"]},
+        )
+        st.caption(
+            f"Scroll to zoom, drag to move, double-click to reset · up to {end:%Y-%m-%d %H:%M} UTC · "
+            f"{len(d):,} bars"
+        )
+
+    chart()
 
 
 # ---------- header ----------
@@ -184,53 +315,12 @@ with tab_live:
                 col.caption(f"RM {price_fmt(last * myr)}")
         cols[-1].metric("Data delay", f"{max(lag, 0):.0f}s", help="Time since the newest 1-second bar.")
 
-        d = with_gaps(df[df.symbol == symbol])
-        fig = go.Figure(
-            go.Scatter(x=d.window_start, y=d.close, mode="lines", line={"width": 1.5}, name="Price", connectgaps=False)
-        )
-        a = alerts(end)
-        a = a[(a.symbol == symbol) & (a.alert_at > end - WINDOW)]
-        if not a.empty:
-            fig.add_trace(
-                go.Scatter(
-                    x=a.alert_at,
-                    y=a.price,
-                    mode="markers",
-                    name="Spike alert",
-                    marker={
-                        "size": 13,
-                        "symbol": ["triangle-up" if x == "up" else "triangle-down" for x in a.direction],
-                        "color": ["#2ca02c" if x == "up" else "#d62728" for x in a.direction],
-                    },
-                    hovertext=[
-                        f"Spike {x} {p:+.2f}% in 60s" for x, p in zip(a["direction"], a["pct_change"], strict=True)
-                    ],
-                )
-            )
-        fig.update_layout(
-            height=380,
-            margin={"l": 10, "r": 10, "t": 30, "b": 10},
-            title=f"{COINS[symbol]} · every second, last 15 minutes (USD)",
-            showlegend=False,
-        )
-        st.plotly_chart(fig, use_container_width=True)
-        st.caption(f"Up to {end:%Y-%m-%d %H:%M:%S} UTC · {len(d):,} one-second bars shown")
-
     live_panel()
+    price_chart(symbol, key="live", default_range="15m", paused=paused)
 
 with tab_history:
-    end = time_range()[1]
     sym2 = st.selectbox("Coin ", list(COINS), format_func=lambda s: COINS[s])
-    m = minute_bars(sym2, end - timedelta(hours=24), end)
-    if not m.empty:
-        fig = go.Figure(go.Candlestick(x=m.minute_start, open=m.open, high=m.high, low=m.low, close=m.close, name=sym2))
-        fig.update_layout(
-            height=380,
-            margin={"l": 10, "r": 10, "t": 30, "b": 10},
-            title=f"{COINS[sym2]} · 1-minute candles",
-            xaxis_rangeslider_visible=False,
-        )
-        st.plotly_chart(fig, use_container_width=True)
+    price_chart(sym2, key="history", default_range="1M", paused=True)
     d = daily()
     if not d.empty:
         show = d[

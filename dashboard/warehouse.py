@@ -56,6 +56,28 @@ class DuckDBBackend:
             [symbol, start, end],
         )
 
+    def candles(self, table: str, symbol: str, bucket_s: int, start: datetime | None, end: datetime) -> pd.DataFrame:
+        """OHLCV candles of `bucket_s` seconds from a dbt candle table, or from raw 1-second bars (table='raw')."""
+        if table == "raw":
+            src = """(select window_start as bucket_start, open, high, low, close, volume, quote_volume
+                      from crypto_raw.bars_1s where symbol = $sym and window_start > $start and window_start <= $end
+                      qualify row_number() over (partition by window_start order by ingested_at desc) = 1)"""
+            where = "true"
+        else:
+            src = f"crypto.{table}"
+            where = "symbol = $sym and bucket_start > $start and bucket_start <= $end"
+        sql = f"""
+            select make_timestamp(cast(floor(epoch(bucket_start) / $b) * $b * 1000000 as bigint)) as t,
+                   arg_min(open, bucket_start) as open, max(high) as high, min(low) as low,
+                   arg_max(close, bucket_start) as close, sum(quote_volume) as quote_volume
+            from {src} where {where} group by 1 order by 1"""
+        params = {"sym": symbol, "b": bucket_s, "start": start or datetime(2000, 1, 1), "end": end}
+        return _naive_utc(self._con.execute(sql, params).df())
+
+    def latest_bucket(self, table: str, symbol: str) -> datetime | None:
+        row = self._con.execute(f"select max(bucket_start) from crypto.{table} where symbol = ?", [symbol]).fetchone()
+        return row[0] if row else None
+
     def daily(self) -> pd.DataFrame:
         return self._q("select * from crypto.fct_daily_market order by trade_date_myt desc, symbol")
 
@@ -132,6 +154,38 @@ class BigQueryBackend:
                where symbol = @sym and minute_start >= @start and minute_start <= @end order by minute_start""",
             {"sym": symbol, "start": start, "end": end},
         )
+
+    def candles(self, table: str, symbol: str, bucket_s: int, start: datetime | None, end: datetime) -> pd.DataFrame:
+        """OHLCV candles of `bucket_s` seconds from a dbt candle table, or from raw 1-second bars (table='raw').
+
+        Every query filters on the partition column, so BigQuery only reads the days it needs.
+        """
+        if table == "raw":
+            src = """(select window_start as bucket_start, open, high, low, close, volume, quote_volume
+                      from `{p}.crypto_raw.bars_1s`
+                      where symbol = @sym and window_start > @start and window_start <= @end
+                      qualify row_number() over (partition by window_start order by ingested_at desc) = 1)"""
+            where = "true"
+        else:
+            src = f"`{{p}}.crypto.{table}`"
+            where = "symbol = @sym and bucket_start > @start and bucket_start <= @end"
+        sql = f"""
+            select timestamp_seconds(div(unix_seconds(bucket_start), @b) * @b) as t,
+                   array_agg(open order by bucket_start limit 1)[offset(0)] as open,
+                   max(high) as high, min(low) as low,
+                   array_agg(close order by bucket_start desc limit 1)[offset(0)] as close,
+                   sum(quote_volume) as quote_volume
+            from {src} where {where} group by 1 order by 1"""
+        params = {"sym": symbol, "b": bucket_s, "start": start or datetime(2000, 1, 1), "end": end}
+        return self._q(sql, params)
+
+    def latest_bucket(self, table: str, symbol: str) -> datetime | None:
+        df = self._q(
+            f"""select max(bucket_start) as m from `{{p}}.crypto.{table}`
+                where symbol = @sym and bucket_start > timestamp_sub(current_timestamp(), interval 7 day)""",
+            {"sym": symbol},
+        )
+        return None if df.empty or pd.isna(df.m[0]) else df.m[0].to_pydatetime()
 
     def daily(self) -> pd.DataFrame:
         return self._q(

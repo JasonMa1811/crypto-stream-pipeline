@@ -11,6 +11,10 @@ It runs on GCP for about **US$0–3 a month** (see [Cost](#cost)), and anyone ca
 
 ![Dashboard](docs/dashboard.png)
 
+Browse history like a trading chart: range buttons from 15 minutes to all time, scroll to zoom, drag to pan.
+
+![Price history](docs/history.png)
+
 ## Architecture
 
 ```mermaid
@@ -42,6 +46,7 @@ flowchart LR
 | Transport | Bars and alerts are published as JSON to Pub/Sub, batched for up to 1 second | Pub/Sub |
 | Load | Pub/Sub **BigQuery subscriptions** write messages straight into partitioned tables, with no extra code; bad messages go to a dead-letter topic | Pub/Sub → BigQuery |
 | Transform | dbt dedupes (Pub/Sub delivers at least once), builds 1-minute candles incrementally, daily summaries in USD and MYR, alert outcomes, and pipeline-health stats | dbt |
+| History | Range buttons pick a sensible bar size: 1–5 s bars from the raw stream for 15m/1H, 1-minute candles up to 5 days, hourly up to a month, daily beyond. Older history is backfilled from Binance's public candle API | Streamlit, Plotly, dbt |
 | Serve | Live prices refresh every 15 seconds (shared cache, auto-pause after 20 minutes); history, alerts and health tabs read the dbt marts | Streamlit |
 | Infra | Everything in GCP is created by Terraform and deployed by GitHub Actions | Terraform, GitHub Actions |
 
@@ -77,6 +82,8 @@ PYTHONPATH=src python -m cryptostream --source binance --sink stdout
 | `crypto.fct_spike_alerts` | alert | Did the move keep going or reverse in the next 15 minutes? |
 | `crypto.fct_pipeline_health` | symbol × hour | Coverage, p95 ingest delay, duplicates removed |
 | `crypto.dim_symbol` | symbol | From a dbt seed |
+| `crypto_raw.klines` | interval × symbol × candle | Backfilled exchange candles (1m 30 days, 1h 1 year, 1d 5 years), refreshed daily for the last 2 days |
+| `crypto.fct_candles_1m` / `_1h` / `_1d` | symbol × bucket | Best available price history for the chart. The exchange's own candle wins where it exists, the live stream fills the rest; `data_source` says which (`backfill`, `live_stream`, `mixed`). Never expire |
 
 ## Data quality
 
@@ -105,6 +112,15 @@ and make every dashboard query smaller.
 
 **Why a BigQuery subscription?** It writes Pub/Sub messages straight into BigQuery using the Storage Write API, with
 no consumer service to run or pay for. The trade-off is at-least-once delivery, which dbt handles with a dedupe step.
+
+**Why separate candle tables for history?** Raw 1-second data is deleted after 60 days to stay in the free tier,
+and scanning it for a one-year chart would be wasteful. The 1-minute, hourly and daily candle tables are tiny,
+partitioned, never expire, and each chart range reads the coarsest table that still looks sharp, so even "All"
+scans only a few MB. The newest few minutes come from raw bars, so charts stay current between hourly dbt runs.
+
+**Why let backfilled exchange candles win over live ones?** The exchange's own 1-minute candle is complete by
+definition, while the live stream can miss a minute (for example during a deploy restart). A daily backfill of the
+last 2 days repairs those gaps, and the `data_source` column keeps it transparent which rows came from where.
 
 **Why hourly partitions?** The live dashboard only reads the last 15 minutes. Hourly partitions keep each refresh to
 a few MB instead of scanning a whole day.
@@ -145,7 +161,8 @@ You need a GCP project with billing turned on (usage stays in the free tier).
    ```
 2. Paste the two values it prints into **GitHub → Settings → Secrets → Actions**: `GCP_SA_KEY` and `GCP_PROJECT`.
 3. Run the **deploy** workflow (Actions tab → deploy → Run workflow). Terraform creates everything and the stream starts.
-4. Optional: deploy `dashboard/app.py` on [Streamlit Community Cloud](https://share.streamlit.io) and paste the second
+4. Run the **backfill** workflow once to load past candles (1-minute for 30 days, hourly for a year, daily for 5 years).
+5. Optional: deploy `dashboard/app.py` on [Streamlit Community Cloud](https://share.streamlit.io) and paste the second
    block the script printed into the app's **Secrets**. Without secrets, the app runs in demo mode.
 
 ## Repository layout

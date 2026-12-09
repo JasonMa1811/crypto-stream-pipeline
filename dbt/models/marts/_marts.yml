@@ -57,3 +57,36 @@ models:
           - between: {min_value: 0, max_value: 100}
       - name: duplicate_rows
         tests: [non_negative]
+  - name: fct_candles_1m
+    description: Best available 1-minute candles (backfilled exchange candles win, live stream fills the rest). Never expires.
+    tests:
+      - unique_combination:
+          columns: [symbol, bucket_start]
+      - ohlc_consistent
+    columns:
+      - name: data_source
+        tests:
+          - accepted_values:
+              values: [backfill, live_stream]
+  - name: fct_candles_1h
+    description: Best available hourly candles. Never expires.
+    tests:
+      - unique_combination:
+          columns: [symbol, bucket_start]
+      - ohlc_consistent
+    columns:
+      - name: data_source
+        tests:
+          - accepted_values:
+              values: [backfill, live_stream, mixed]
+  - name: fct_candles_1d
+    description: Best available daily candles (UTC days). Never expires.
+    tests:
+      - unique_combination:
+          columns: [symbol, bucket_start]
+      - ohlc_consistent
+    columns:
+      - name: data_source
+        tests:
+          - accepted_values:
+              values: [backfill, live_stream, mixed]

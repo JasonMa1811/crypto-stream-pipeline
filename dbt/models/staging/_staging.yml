@@ -37,3 +37,13 @@ models:
           - between:
               min_value: 2
               max_value: 8
+  - name: stg_klines
+    tests:
+      - unique_combination:
+          columns: [candle_interval, symbol, bucket_start]
+      - ohlc_consistent
+    columns:
+      - name: candle_interval
+        tests:
+          - accepted_values:
+              values: [1m, 1h, 1d]

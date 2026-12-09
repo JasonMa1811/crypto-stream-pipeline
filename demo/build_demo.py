@@ -27,6 +27,7 @@ from cryptostream.sinks import DuckDBSink  # noqa: E402
 DB = ROOT / "demo" / "warehouse.duckdb"
 SAMPLE = ROOT / "data" / "sample" / "binance_aggtrades.jsonl.gz"
 FX = ROOT / "data" / "sample" / "fx_usd_myr.csv"
+KLINES = sorted((ROOT / "data" / "sample").glob("klines_*.csv.gz"))
 
 
 def main() -> None:
@@ -64,6 +65,20 @@ def main() -> None:
     with FX.open() as f:
         rows = [(r["rate_date"], float(r["myr_per_usd"])) for r in csv.DictReader(f)]
     con.executemany("insert into crypto_raw.fx_usd_myr values (?, ?, current_timestamp)", rows)
+    # Historical exchange candles (same columns as the BigQuery backfill table).
+    con.execute(
+        """create or replace table crypto_raw.klines (
+            data_source varchar, interval varchar, symbol varchar, open_time timestamp,
+            open double, high double, low double, close double, volume double, quote_volume double,
+            buy_volume double, trade_count bigint, loaded_at timestamp)"""
+    )
+    for path in KLINES:
+        con.execute(
+            "insert into crypto_raw.klines by name select * from read_csv(?, header = true)",
+            [str(path)],
+        )
+    n = con.execute("select count(*) from crypto_raw.klines").fetchone()[0]
+    print(f"    {n:,} historical candles from {len(KLINES)} backfill files")
     con.close()
 
     print("3/3 Running dbt models and tests (DuckDB target) ...")

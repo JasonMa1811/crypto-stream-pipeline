@@ -1,0 +1,15 @@
+[
+  {"name": "data_source", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "interval", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "symbol", "type": "STRING", "mode": "REQUIRED"},
+  {"name": "open_time", "type": "TIMESTAMP", "mode": "REQUIRED"},
+  {"name": "open", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "high", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "low", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "close", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "volume", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "quote_volume", "type": "FLOAT64", "mode": "REQUIRED"},
+  {"name": "buy_volume", "type": "FLOAT64", "mode": "NULLABLE"},
+  {"name": "trade_count", "type": "INT64", "mode": "NULLABLE"},
+  {"name": "loaded_at", "type": "TIMESTAMP", "mode": "REQUIRED"}
+]

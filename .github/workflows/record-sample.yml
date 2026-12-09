@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       minutes:
-        description: Minutes to record
+        description: Minutes of trades to record (0 keeps the current recording, refreshes candles and FX)
         default: "30"
 
 permissions:
@@ -19,7 +19,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install -r requirements-reader.txt
-      - run: python scripts/record_sample.py --minutes "${{ inputs.minutes || '30' }}"
+      - run: python scripts/record_sample.py --minutes "${{ inputs.minutes }}"
       - name: Commit sample
         run: |
           git config user.name "github-actions[bot]"

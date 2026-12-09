@@ -6,6 +6,8 @@ recorded sample from the local DuckDB file, so anyone can run it with no keys.
 
 from __future__ import annotations
 
+import base64
+import json
 import subprocess
 import sys
 import time
@@ -44,7 +46,11 @@ def read_secrets() -> dict:
 def get_backend():
     secrets = read_secrets()
     if secrets.get("gcp_project"):
-        info = dict(secrets["gcp_service_account"]) if "gcp_service_account" in secrets else None
+        info = None
+        if secrets.get("gcp_key_b64"):  # base64 key in a multi-line string: safe to copy and paste
+            info = json.loads(base64.b64decode("".join(secrets["gcp_key_b64"].split())))
+        elif "gcp_service_account" in secrets:
+            info = dict(secrets["gcp_service_account"])
         return BigQueryBackend(secrets["gcp_project"], info)
     if not DEMO_DB.exists():
         with st.spinner("First run: building the demo database from the recorded sample (about a minute) ..."):

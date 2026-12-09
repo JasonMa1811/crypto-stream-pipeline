@@ -13,7 +13,6 @@ jobs:
   deploy:
     runs-on: ubuntu-latest
     env:
-      GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
       HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
     steps:
       - name: Check secrets
@@ -21,12 +20,19 @@ jobs:
         run: echo "::notice::GCP_SA_KEY is not set yet, skipping deploy. See README 'Go live'."
       - uses: actions/checkout@v4
         if: env.HAS_KEY == 'true'
-      - uses: google-github-actions/auth@v2
+      - name: Read GCP key (repairs line breaks added when pasting)
         if: env.HAS_KEY == 'true'
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          GCP_PROJECT_SECRET: ${{ secrets.GCP_PROJECT }}
+        run: python3 scripts/ci_gcp_key.py
       - uses: google-github-actions/setup-gcloud@v2
         if: env.HAS_KEY == 'true'
+      - name: Sign in to GCP
+        if: env.HAS_KEY == 'true'
+        run: |
+          gcloud auth activate-service-account --key-file="$GOOGLE_APPLICATION_CREDENTIALS" --quiet
+          gcloud config set project "$GCP_PROJECT" --quiet
       - uses: hashicorp/setup-terraform@v3
         if: env.HAS_KEY == 'true'
         with:

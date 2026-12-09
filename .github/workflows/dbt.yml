@@ -11,7 +11,6 @@ jobs:
   dbt:
     runs-on: ubuntu-latest
     env:
-      GCP_PROJECT: ${{ secrets.GCP_PROJECT }}
       HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
       DBT_TARGET: prod
     steps:
@@ -27,11 +26,12 @@ jobs:
           cache: pip
       - if: env.HAS_KEY == 'true'
         run: pip install -r requirements-reader.txt google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
-      - uses: google-github-actions/auth@v2
+      - name: Read GCP key (repairs line breaks added when pasting)
         if: env.HAS_KEY == 'true'
-        id: auth
-        with:
-          credentials_json: ${{ secrets.GCP_SA_KEY }}
+        env:
+          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
+          GCP_PROJECT_SECRET: ${{ secrets.GCP_PROJECT }}
+        run: python3 scripts/ci_gcp_key.py
       - name: Load USD/MYR from Bank Negara (once a day is enough)
         if: env.HAS_KEY == 'true' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '7 * * * *')
         run: |

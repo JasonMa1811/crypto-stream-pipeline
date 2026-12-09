@@ -88,6 +88,11 @@ def health():
 
 
 @st.cache_data(ttl=300, show_spinner=False)
+def last_refresh():
+    return backend.last_refresh()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
 def outcomes():
     return backend.spike_outcomes()
 
@@ -472,11 +477,34 @@ with tab_health:
         "closing to its row landing in BigQuery, and **duplicates** are messages Pub/Sub delivered twice "
         "(removed in dbt). Updated hourly by dbt."
     )
+    refreshed = last_refresh()
+    if refreshed is not None:
+        age = datetime.now(UTC).replace(tzinfo=None) - refreshed
+        when = (refreshed + timedelta(hours=8)).strftime("%d %b %H:%M")
+        if live and age > timedelta(hours=2):
+            st.warning(
+                f"These tables were last rebuilt at {when} MYT, {age.total_seconds() / 3600:.0f} hours ago. "
+                "The hourly dbt job may have stopped: check the dbt workflow in GitHub Actions."
+            )
+        else:
+            st.caption(f"Last rebuilt by dbt at {when} MYT.")
     h = health()
     if not h.empty:
         c1, c2, c3, c4 = st.columns(4)
-        latest = h[h.hour_start == h.hour_start.max()]
-        c1.metric("Stream uptime (latest hour)", f"{latest.stream_uptime_pct.max():.0f}%")
+        # Headline uptime uses the last *complete* hour; the current hour is still filling up.
+        ref = datetime.now(UTC).replace(tzinfo=None) if live else h.hour_start.max() + timedelta(hours=1)
+        full = h[h.hour_start + timedelta(hours=1) <= ref]
+        if full.empty:
+            latest, label = h[h.hour_start == h.hour_start.max()], "Stream uptime (current hour, so far)"
+        else:
+            hour = full.hour_start.max()
+            latest = full[full.hour_start == hour]
+            label = f"Stream uptime ({(hour + timedelta(hours=8)):%H:00}–{(hour + timedelta(hours=9)):%H:00} MYT)"
+        c1.metric(
+            label,
+            f"{latest.stream_uptime_pct.max():.0f}%",
+            help="The last full hour. The current hour is still filling up.",
+        )
         btc = h[h.symbol == "BTCUSDT"]
         c2.metric("Bitcoin coverage", f"{btc.coverage_pct.mean():.1f}%" if not btc.empty else "–")
         c3.metric("p95 ingest delay", f"{h.p95_ingest_lag_seconds.median():.1f}s")

@@ -84,6 +84,10 @@ class DuckDBBackend:
     def health(self) -> pd.DataFrame:
         return self._q("select * from crypto.fct_pipeline_health order by hour_start desc, symbol")
 
+    def last_refresh(self) -> datetime | None:
+        """When dbt last rebuilt the tables (the demo database file's time)."""
+        return datetime.fromtimestamp(DEMO_DB.stat().st_mtime, UTC).replace(tzinfo=None) if DEMO_DB.exists() else None
+
     def spike_outcomes(self) -> pd.DataFrame:
         return self._q("select * from crypto.fct_spike_alerts order by alert_at desc")
 
@@ -200,6 +204,17 @@ class BigQueryBackend:
                where hour_start >= timestamp_sub(current_timestamp(), interval 2 day)
                order by hour_start desc, symbol"""
         )
+
+    def last_refresh(self) -> datetime | None:
+        """When dbt last rebuilt the health table: free table metadata, no query."""
+        try:
+            return (
+                self._client.get_table(f"{self.p}.crypto.fct_pipeline_health")
+                .modified.astimezone(UTC)
+                .replace(tzinfo=None)
+            )
+        except Exception:  # noqa: BLE001 - a missing timestamp must never break the page
+            return None
 
     def spike_outcomes(self) -> pd.DataFrame:
         return self._q("select * from `{p}.crypto.fct_spike_alerts` order by alert_at desc limit 200")

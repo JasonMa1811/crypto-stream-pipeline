@@ -1,0 +1,25 @@
+name: gcp-login-check
+# Proves the keyless login works: signs in and lists what it can see. Safe to run any time.
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: [".github/actions/gcp-login/**", ".github/workflows/gcp-login-check.yml"]
+
+permissions:
+  contents: read
+  id-token: write   # lets the job ask GitHub for its OIDC token
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/gcp-login
+      - uses: google-github-actions/setup-gcloud@v2
+      - name: Who am I, and can I reach BigQuery?
+        run: |
+          gcloud auth list
+          bq ls --project_id="$GCP_PROJECT"
+          bq query --use_legacy_sql=false --location=asia-southeast1 \
+            'select count(*) as bars_last_hour from crypto_raw.bars_1s where window_start > timestamp_sub(current_timestamp(), interval 1 hour)'

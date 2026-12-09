@@ -9,3 +9,8 @@ output "reader_vm" {
 output "reader_zone" {
   value = google_compute_instance.reader.zone
 }
+
+output "github_wif_provider" {
+  description = "Goes in .github/actions/gcp-login/action.yml as workload_identity_provider"
+  value       = google_iam_workload_identity_pool_provider.github.name
+}

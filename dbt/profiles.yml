@@ -11,8 +11,7 @@ crypto_stream:
       threads: 1  # DuckDB has one writer; parallel dbt threads can crash it
     prod:
       type: bigquery
-      method: service-account
-      keyfile: "{{ env_var('GOOGLE_APPLICATION_CREDENTIALS', '') }}"
+      method: oauth  # uses whatever login the machine has (keyless in GitHub Actions, gcloud locally)
       project: "{{ env_var('GCP_PROJECT', '') }}"
       dataset: crypto
       location: asia-southeast1

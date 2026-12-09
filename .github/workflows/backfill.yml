@@ -19,33 +19,25 @@ on:
 
 concurrency: dbt
 
+permissions:
+  contents: read
+  id-token: write   # needed for the keyless GCP login
+
 jobs:
   backfill:
     runs-on: ubuntu-latest
     env:
-      HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
       DBT_TARGET: prod
     steps:
-      - name: Check secrets
-        if: env.HAS_KEY != 'true'
-        run: echo "::notice::GCP_SA_KEY is not set yet, skipping."
       - uses: actions/checkout@v4
-        if: env.HAS_KEY == 'true'
       - uses: actions/setup-python@v5
-        if: env.HAS_KEY == 'true'
         with:
           python-version: "3.12"
           cache: pip
-      - if: env.HAS_KEY == 'true'
-        run: pip install google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
-      - name: Read GCP key
-        if: env.HAS_KEY == 'true'
-        env:
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
-          GCP_PROJECT_SECRET: ${{ secrets.GCP_PROJECT }}
-        run: python3 scripts/ci_gcp_key.py
+      - run: pip install google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
+      - name: Sign in to GCP (keyless, see docs/keyless-login.md)
+        uses: ./.github/actions/gcp-login
       - name: Load candles
-        if: env.HAS_KEY == 'true'
         env:
           DAYS_1M: ${{ inputs.days_1m || '2' }}
           DAYS_1H: ${{ inputs.days_1h || '0' }}
@@ -57,7 +49,6 @@ jobs:
           [ "$DAYS_1D" != "0" ] && python -m cryptostream.backfill --interval 1d --days "$DAYS_1D" --bigquery
           true
       - name: Rebuild candle tables
-        if: env.HAS_KEY == 'true'
         run: |
           # A manual backfill can reach far back, so rebuild the candle tables fully (they are small).
           FLAG=""; [ "${{ github.event_name }}" = "workflow_dispatch" ] && FLAG="--full-refresh"

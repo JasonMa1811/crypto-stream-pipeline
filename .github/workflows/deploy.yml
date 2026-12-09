@@ -1,6 +1,5 @@
 name: deploy
 # Builds the stream reader image, applies Terraform, and restarts the VM on the new image.
-# Skips itself until the GCP_SA_KEY secret exists (see README "Go live").
 on:
   push:
     branches: [main]
@@ -9,37 +8,23 @@ on:
 
 concurrency: deploy
 
+permissions:
+  contents: read
+  id-token: write   # needed for the keyless GCP login
+
 jobs:
   deploy:
     runs-on: ubuntu-latest
-    env:
-      HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
     steps:
-      - name: Check secrets
-        if: env.HAS_KEY != 'true'
-        run: echo "::notice::GCP_SA_KEY is not set yet, skipping deploy. See README 'Go live'."
       - uses: actions/checkout@v4
-        if: env.HAS_KEY == 'true'
-      - name: Read GCP key (repairs line breaks added when pasting)
-        if: env.HAS_KEY == 'true'
-        env:
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
-          GCP_PROJECT_SECRET: ${{ secrets.GCP_PROJECT }}
-        run: python3 scripts/ci_gcp_key.py
+      - name: Sign in to GCP (keyless, see docs/keyless-login.md)
+        uses: ./.github/actions/gcp-login
       - uses: google-github-actions/setup-gcloud@v2
-        if: env.HAS_KEY == 'true'
-      - name: Sign in to GCP
-        if: env.HAS_KEY == 'true'
-        run: |
-          gcloud auth activate-service-account --key-file="$GOOGLE_APPLICATION_CREDENTIALS" --quiet
-          gcloud config set project "$GCP_PROJECT" --quiet
       - uses: hashicorp/setup-terraform@v3
-        if: env.HAS_KEY == 'true'
         with:
           terraform_version: 1.9.8
           terraform_wrapper: false
       - name: Terraform apply (infrastructure first, so the registry exists)
-        if: env.HAS_KEY == 'true'
         working-directory: infra/terraform
         run: |
           IMAGE="us-central1-docker.pkg.dev/${GCP_PROJECT}/crypto-stream/reader:${GITHUB_SHA::12}"
@@ -50,18 +35,15 @@ jobs:
             -target=google_artifact_registry_repository.images
           echo "IMAGE=${IMAGE}" >> "$GITHUB_ENV"
       - name: Build and push image
-        if: env.HAS_KEY == 'true'
         run: |
           gcloud auth configure-docker us-central1-docker.pkg.dev --quiet
           docker build -t "$IMAGE" .
           docker push "$IMAGE"
       - name: Terraform apply (everything)
-        if: env.HAS_KEY == 'true'
         working-directory: infra/terraform
         run: |
           terraform apply -input=false -auto-approve \
             -var="project_id=${GCP_PROJECT}" -var="image=${IMAGE}" \
             -var="dashboard_sa_email=crypto-dashboard@${GCP_PROJECT}.iam.gserviceaccount.com"
       - name: Restart the reader on the new image
-        if: env.HAS_KEY == 'true'
         run: gcloud compute instances reset crypto-stream-reader --zone us-central1-a --quiet

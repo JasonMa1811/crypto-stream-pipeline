@@ -12,33 +12,26 @@ on:
 
 concurrency: dbt
 
+permissions:
+  contents: read
+  id-token: write   # needed for the keyless GCP login
+
 jobs:
   dbt:
     runs-on: ubuntu-latest
     env:
-      HAS_KEY: ${{ secrets.GCP_SA_KEY != '' }}
       DBT_TARGET: prod
     steps:
-      - name: Check secrets
-        if: env.HAS_KEY != 'true'
-        run: echo "::notice::GCP_SA_KEY is not set yet, skipping."
       - uses: actions/checkout@v4
-        if: env.HAS_KEY == 'true'
       - uses: actions/setup-python@v5
-        if: env.HAS_KEY == 'true'
         with:
           python-version: "3.12"
           cache: pip
-      - if: env.HAS_KEY == 'true'
-        run: pip install -r requirements-reader.txt google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
-      - name: Read GCP key (repairs line breaks added when pasting)
-        if: env.HAS_KEY == 'true'
-        env:
-          GCP_SA_KEY: ${{ secrets.GCP_SA_KEY }}
-          GCP_PROJECT_SECRET: ${{ secrets.GCP_PROJECT }}
-        run: python3 scripts/ci_gcp_key.py
+      - run: pip install -r requirements-reader.txt google-cloud-bigquery==3.27.0 dbt-core==1.9.1 dbt-bigquery==1.9.0
+      - name: Sign in to GCP (keyless, see docs/keyless-login.md)
+        uses: ./.github/actions/gcp-login
       - name: Load USD/MYR from Bank Negara (once a day is enough)
-        if: env.HAS_KEY == 'true' && (github.event_name == 'workflow_dispatch' || github.event.schedule == '7 * * * *')
+        if: (github.event_name == 'workflow_dispatch' || github.event.schedule == '7 * * * *')
         run: |
           HOUR=$(date -u +%H)
           if [ "$HOUR" = "10" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
@@ -47,8 +40,7 @@ jobs:
             echo "Not FX hour, skipping."
           fi
       - name: Source freshness (fails if the stream stopped)
-        if: env.HAS_KEY == 'true'
         run: dbt source freshness --project-dir dbt --profiles-dir dbt
       - name: Build and test models
-        if: env.HAS_KEY == 'true' && always()
+        if: always()
         run: dbt build --project-dir dbt --profiles-dir dbt --exclude source:* ${{ inputs.full_refresh && '--full-refresh' || '' }}

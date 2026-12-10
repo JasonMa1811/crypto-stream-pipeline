@@ -214,6 +214,10 @@
       lastSent = sig;
       req.seq = ++seq;
       loading.style.display = "block";
+      // Safety net: if no answer comes (for example the app was redeployed under an open page),
+      // hide "loading" and allow the same request again on the next move.
+      clearTimeout(loading._t);
+      loading._t = setTimeout(() => { loading.style.display = "none"; lastSent = ""; }, 8000);
       send("streamlit:setComponentValue", { value: req, dataType: "json" });
     }, 350);
   }

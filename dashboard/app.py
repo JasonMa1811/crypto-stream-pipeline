@@ -343,6 +343,7 @@ def price_chart(symbol: str, key: str, default_range: str, paused: bool) -> None
             now=_epoch(now),
             markers=markers,
             tz_offset_s=MYT_OFFSET_S,
+            ack=(ev or {}).get("seq", 0),  # echo the chart's last request, so it always gets an answer
             height=520,
             key=f"chart_{key}",
             default=None,
